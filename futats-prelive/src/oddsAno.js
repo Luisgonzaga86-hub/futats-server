@@ -36,6 +36,8 @@ let parar = false;
 let forcar = false; // true = ignora a janela da noite
 let ultimoErro = null;
 let ultimoDia = null;
+let diasVazios = [];
+try { diasVazios = JSON.parse(fs.readFileSync(ESTADO, 'utf8')).dias_vazios || []; } catch (_) {}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -101,7 +103,17 @@ async function baixarDia(dia) {
       const r = await fetch(url, { headers: { 'x-token': token }, signal: ctl.signal });
       if (r.status === 429 || r.status >= 500) throw new Error(`HTTP ${r.status}`);
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      return achatar(await r.json());
+      const texto = await r.text();
+      // 21/11 — a API responde 200 com corpo vazio nos dias sem dados (ex.: 2025-10-26):
+      // isso é "dia vazio", não erro. Fica registrado na lista de dias vazios.
+      if (!texto.trim()) return { jogos: [], vazio: true };
+      let json;
+      try {
+        json = JSON.parse(texto);
+      } catch (e) {
+        throw new Error('resposta não é JSON: ' + texto.slice(0, 80).replace(/\s+/g, ' '));
+      }
+      return { jogos: achatar(json), vazio: false };
     } catch (e) {
       erro = e;
       await sleep(2000 * t * t);
@@ -117,7 +129,7 @@ function salvarEstado(extra) {
     garantirPasta();
     fs.writeFileSync(
       ESTADO,
-      JSON.stringify({ atualizado_em: new Date().toISOString(), ultimo_dia: ultimoDia, ultimo_erro: ultimoErro, ...extra })
+      JSON.stringify({ atualizado_em: new Date().toISOString(), ultimo_dia: ultimoDia, ultimo_erro: ultimoErro, dias_vazios: diasVazios, ...extra })
     );
   } catch (_) {}
 }
@@ -133,9 +145,12 @@ async function rodar() {
     for (const dia of pendentes()) {
       if (parar) break;
       if (!forcar && !dentroDaJanela()) break;
+      let vazio = false;
       try {
-        const jogos = await baixarDia(dia);
-        fs.writeFileSync(arqDia(dia), JSON.stringify(jogos));
+        const r = await baixarDia(dia);
+        vazio = r.vazio || r.jogos.length === 0;
+        fs.writeFileSync(arqDia(dia), JSON.stringify(r.jogos));
+        if (vazio) diasVazios.push(dia);
         ultimoDia = dia;
         salvarEstado({});
       } catch (e) {
@@ -144,7 +159,7 @@ async function rodar() {
         salvarEstado({});
         // não grava o dia, tenta de novo na próxima rodada
       }
-      await sleep(PAUSA_MS);
+      await sleep(vazio ? Math.min(PAUSA_MS, 3000) : PAUSA_MS);
     }
   } finally {
     rodando = false;
@@ -209,6 +224,7 @@ function registrar(app, checarSenha) {
       <h2>📥 Odds do ano (Over 2,5 e BTTS)</h2>
       <p>Status: <b>${rodando ? 'baixando agora' : 'parado'}</b> · janela da noite: ${HORA_INICIO}h às ${HORA_FIM}h (Brasília) · pausa: ${PAUSA_MS / 1000}s por chamada</p>
       <p>Dias baixados: <b>${feitos.length}</b> (${esc(feitos[0] || '–')} a ${esc(feitos[feitos.length - 1] || '–')}) · faltam <b>${pend.length}</b> (uns ${eta} min)</p>
+      <p>Dias vazios (a API não trouxe jogos): <b>${diasVazios.length}</b>${diasVazios.length ? ' · últimos: ' + esc(diasVazios.slice(-5).join(', ')) : ''}</p>
       <p>Último dia baixado: ${esc(ultimoDia || estado.ultimo_dia || '–')} · último erro: ${esc(ultimoErro || estado.ultimo_erro || 'nenhum')}</p>
       <p><a href="/odds-ano/iniciar?senha=${s}">▶️ Começar agora</a> · <a href="/odds-ano/parar?senha=${s}">⏹ Parar</a></p>
       <p>⬇️ <a href="/odds-ano.json?senha=${s}">Baixar tudo (JSON)</a> · <a href="/odds-ano.csv?senha=${s}">Baixar tudo (CSV)</a></p>
