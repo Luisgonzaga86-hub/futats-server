@@ -9,6 +9,7 @@ const scheduler = require('./scheduler');
 const futatsClient = require('./futatsClient');
 const oddsStore = require('./oddsStore');
 const oddsVista = require('./oddsVista');
+const oddsAno = require('./oddsAno'); // 21/11 — baixa as odds do ano (Over 2,5 e BTTS) à noite
 
 const app = express();
 app.use(express.json({ limit: '100kb' })); // 19/11 — corpo JSON do registro de odd ao vivo
@@ -1041,7 +1042,10 @@ app.get('/odds-vista', checarSenha, (req, res) => {
     <table><tr><th>Salvo em (Brasília)</th><th>Jogo</th><th>Odd favorito</th><th>Over HT pré</th><th>Odd vista</th></tr>${linhas}</table></body></html>`);
 });
 
+oddsAno.registrar(app, checarSenha); // 21/11 — páginas /odds-ano
+
 app.listen(PORT, () => {
   console.log(`[server] Rodando na porta ${PORT}`);
   scheduler.iniciar();
+  oddsAno.iniciarAgendador(); // 21/11 — download noturno das odds do ano
 });
