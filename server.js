@@ -3917,7 +3917,6 @@ function getEstrategiasBadgeHTML(strats) {
 // ── • Estatísticas (chutes, escanteios, pressão) escondidas até   ──
 // ──   clicar; abas Total / 1º tempo / Últ. 10m.                    ──
 // ════════════════════════════════════════════════════════════════
-const OBS_FILTROS = ['tudo', 'estr', 'sem', 'tend', 'fav', 'tres16', 'o25', 'btts'];
 const OBS_TIPOS_CHUTE = ['chute_no_gol', 'chute_para_fora', 'chute_bloqueado', 'chute_na_trave'];
 const obsEsc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -3947,7 +3946,6 @@ function addAlertaObs(estado, a) {
     return;
   }
   a.ts = Date.now();
-  a.regua = reguaNoAlerta(estado, a.minuto, a.placar);
   estado.alertasObs.push(a);
 }
 
@@ -3962,6 +3960,7 @@ function atualizarAlertasObs(jogo, estado) {
     const casoB = ni.caso === 'B_janela_41_45';
     addAlertaObs(estado, {
       key: 'ni_' + ni.tipo,
+      combo: !!ni.comboTag,
       tipo: `${ni.comboTag ? ni.comboTag + ' · ' : ''}${ni.label}`,
       minuto: casoB ? (ni.minutoConfirmacao || ni.minutoBatido) : ni.minutoBatido,
       placar: ni.placarNoMomento,
@@ -4121,7 +4120,7 @@ function alertaBlocoHTML(a, curMin) {
     (a.detalhe || []).filter(Boolean).map(l => linha(l, 'font-size:12px;color:#c9d1d9;')).join('') +
     (a.entradas || []).filter(Boolean).map(l => linha('➜ ' + l, 'font-size:13px;font-weight:600;color:#f0b429;margin-top:2px;')).join('') +
     (a.status ? linha(a.status, 'font-size:12px;color:#e3b341;margin-top:2px;') : '') +
-    `</div>` + reguaAlertaHTML(a.regua, minTxt);
+    `</div>`;
 }
 
 // estatísticas do jogo (chutes e escanteios vêm dos eventos com minuto; pressão vem do resumo_pressao da API)
@@ -4179,34 +4178,79 @@ function estatsHTML(jogo) {
     `<div style="margin-bottom:10px;">${tabs}</div>${panes}`;
 }
 
+// ════════════════════════════════════════════════════════════════
+// ── 22/11 — OBSERVADOR (server_95) — só página, nada muda nos alertas ──
+// ── • Filtros do topo (pelo menos um dos marcados): 3 indicadores com ──
+// ──   estratégia · 3 ind. fav < 1,60 · 3 ind. fav > 1,60 · Combo forte ──
+// ──   · Back favorito Claudinho · Estratégias do Bot · Estratégias com ──
+// ──   nome. Sem filtro marcado: só jogos com alerta do Telegram.      ──
+// ── • Listas pré-jogo (botões amarelos, NÃO filtram os jogos ao vivo): ──
+// ──   Favoritos · Over 2,5 < 1,49 · BTTS · Múltiplas. Vêm do prelive.  ──
+// ── • Cartão: estratégias com o minuto do alerta, indicadores e, no   ──
+// ──   rodapé, odds de mercado x justa da calculadora (sem régua).     ──
+// ════════════════════════════════════════════════════════════════
+const OBS_FILTROS_NOVOS = ['tres_fa', 'tres_menor', 'tres_maior', 'combo', 'clau', 'bot', 'nome'];
+const OBS_PRE_LISTAS = ['fav', 'o25', 'btts', 'mult'];
+const OBS_STRAT_BOT = ['gol_no_final', 'over05_ht', 'over15_ht', 'over15_ia', 'ambas_marcam', 'lay_0x1_ia', 'lay_1x0_ia', 'lay_gol_visit', 'lay_gol_mand'];
+
 function tagsObs(jogo, estado, hoje) {
   const t = [];
-  t.push(getEstrategiasKeys(jogo, hoje).length ? 'estr' : 'sem');
-  if (estado.tendenciaGols && estado.tendenciaGols.status === 'sim') t.push('tend');
-  const of_ = oddFavoritoDoJogo(jogo);
-  if (of_ != null && of_ <= 1.6) t.push('fav');
+  const al = estado.alertasObs || [];
+  const tem = (k) => al.some(a => a.key === k);
+  if (tem('tres_ind_fa')) t.push('tres_fa');
+  if (tem('tres_ind')) t.push('tres_menor');
   const ti = estado.tresInd;
-  if (ti && ti.terceiroMin != null && ti.oddFav != null && !ti.favoritoOk) t.push('tres16');
-  const p = preJogoInfo(estado);
-  if (p.o25Filtro) t.push('o25');
-  if (p.btts) t.push('btts');
+  if (ti && ti.terceiroMin != null && ti.oddFav != null && !ti.favoritoOk) t.push('tres_maior');
+  if (al.some(a => a.combo || a.key === 'reforco')) t.push('combo');
+  if (tem('claudinho')) t.push('clau');
+  const keys = new Set([...getEstrategiasKeys(jogo, hoje), ...al.filter(a => String(a.key).startsWith('bot_')).map(a => String(a.key).slice(4))]);
+  const ks = [...keys];
+  if (ks.some(k => OBS_STRAT_BOT.includes(k))) t.push('bot');
+  if (ks.some(k => !OBS_STRAT_BOT.includes(k))) t.push('nome');
   return t;
 }
 
+// estratégias do jogo: nome + minuto em que alertou (ou "pré-jogo" se só está marcada no pré-live)
+function estrategiasChipsHTML(jogo, estado, hoje) {
+  const al = estado.alertasObs || [];
+  const minPorStrat = {};
+  al.filter(a => String(a.key).startsWith('bot_')).forEach(a => { minPorStrat[String(a.key).slice(4)] = a.minuto === 'HT' ? 'HT' : (a.minuto != null ? a.minuto + "'" : ''); });
+  const keys = [...new Set([...Object.keys(minPorStrat), ...getEstrategiasKeys(jogo, hoje)])];
+  if (!keys.length) return '';
+  const chip = (k) => {
+    const bot = OBS_STRAT_BOT.includes(k);
+    const nome = String(STRAT_DISPLAY[k] || k).replace(/^[^A-Za-z0-9À-ÿ]+/, '').trim();
+    const m = minPorStrat[k];
+    return `<span style="display:inline-block;font-size:12px;padding:3px 9px;border-radius:6px;margin:0 6px 6px 0;background:${bot ? '#0d2f27' : '#172a47'};color:${bot ? '#7ee2b8' : '#8fb8ff'};">${obsEsc(nome)} · ${m ? 'alertou ' + obsEsc(m) : 'pré-jogo'}</span>`;
+  };
+  return `<div style="margin:6px 0 4px;">${keys.map(chip).join('')}</div>`;
+}
+
+// rodapé do jogo: odds de mercado x justa da calculadora (pré-jogo)
+function preJogoRodapeHTML(estado) {
+  const p = preJogoInfo(estado);
+  const partes = [];
+  if (p.o25m != null || p.o25c != null) partes.push(`O2,5 ${p.o25m != null ? fmtO(p.o25m) : '–'}${p.o25c != null ? ` (justa ${fmtO(p.o25c)})` : ''}`);
+  if (p.bm != null || p.bc != null) partes.push(`BTTS ${p.bm != null ? fmtO(p.bm) : '–'}${p.bc != null ? ` (justa ${fmtO(p.bc)})` : ''}`);
+  if (!partes.length) return '';
+  const marcas = [p.regraA ? 'Regra A' : '', p.btts || ''].filter(Boolean);
+  return `<div style="margin-top:8px;background:#101012;border-radius:8px;padding:6px 10px;font-size:12px;color:#c9d1d9;">Pré-jogo · mercado e calculadora: ${partes.join(' · ')}${marcas.length ? ` · <b style="color:#7ee2b8;">${marcas.join(' · ')}</b>` : ''}</div>`;
+}
+
 function montaCardObs(item, hoje) {
-  const { jogoId, jogo, estado, eventosHTML } = item;
+  const { jogoId, jogo, estado } = item;
+  const eventosHTML = item.eventosHTML != null ? item.eventosHTML : obsBlocoIndicadores(jogo, estado, hoje);
   const tempoTxt = jogo.tempo === 'Intervalo' ? 'Intervalo' : jogo.tempo === 'Encerrado' ? 'Encerrado' : `${jogo.tempo}'`;
   const curMin = parseInt(jogo.tempo) || estado.ultimoMinuto || 0;
   const alertas = (estado.alertasObs || []).slice().sort((a, b) => b.ts - a.ts);
   const strats = getEstrategiasKeys(jogo, hoje);
-  const badge = getEstrategiasBadgeHTML(strats);
   const ni = estado.novoIndicador, ti = estado.tresInd;
 
   let estilo = (strats.length || alertas.length) ? 'border:1px solid #2c2c30;' : 'border:1px solid #202023;opacity:0.9;';
   if (alertas.length) estilo = 'border:1.5px solid #f0b429;';
   else if (ni && ni.semDestaqueHoraCheia) estilo = 'opacity:0.6;';
 
-  // 3 Indicadores com favorito acima de 1,6 que NÃO mandou alerta: só informação (não sobe)
+  // 3 Indicadores com favorito acima de 1,6 que NÃO mandou alerta: só informação
   let tagHTML = '';
   if (ti && ti.terceiroMin != null && !ti.alerta && !ti.faEstr) {
     const grey = (txt) => `<p class="obs-linha" style="font-size:12px;color:#9a9a96;">${txt}</p>`;
@@ -4239,61 +4283,250 @@ function montaCardObs(item, hoje) {
   const calcBloco = calcHTML
     ? `<p class="obs-linha" style="margin-top:8px;background:#101012;border-radius:8px;padding:6px 10px;font-size:12px;color:#9a9a96;">${calcHTML}</p>`
     : '';
-  const reguaAtual = (!alertas.length && (tagHTML || badge)) ? minimasHTML(estado) : '';
 
   return `<div class="ms-jogo obs-card" data-id="${obsEsc(jogoId)}" style="${estilo}">
       <div class="ms-jogo-header">
         <p class="ms-jogo-nome">${nomesComOdd(jogo)}${chipTendenciaHTML(estado)}${chipCalculadoHTML(estado)}</p>
         <p class="ms-muted ms-small">${tempoTxt} &middot; placar ${jogo.gols_casa}x${jogo.gols_fora}</p>
       </div>
-      ${preJogoHTML(estado)}
       ${alertas.map(a => alertaBlocoHTML(a, curMin)).join('')}
-      ${tagHTML}${badge}${reguaAtual}
+      ${estrategiasChipsHTML(jogo, estado, hoje)}${tagHTML}
       ${eventosHTML}
       ${calcBloco}${tendenciaCantosHTML(estado)}${padraoMin10HTML(estado)}
       <button class="obs-sbtn" data-act="stats">Mostrar estatísticas</button>
       <div class="obs-stats" style="display:none;">${estatsHTML(jogo)}</div>
+      ${preJogoRodapeHTML(estado)}
     </div>`;
 }
 
-function montarObservador(sel) {
+// ── listas pré-jogo (dados do prelive: /interno/jogos-do-dia) ──────────
+const PRE_DIA = { ts: 0, data: null, erro: null };
+async function atualizarPreDia() {
+  if (!INTERNAL_TOKEN) { PRE_DIA.erro = 'INTERNAL_TOKEN ausente'; return; }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  try {
+    const r = await fetch(`${FUTATS_PRELIVE_INTERNAL_URL}/interno/jogos-do-dia`, { headers: { 'x-internal-token': INTERNAL_TOKEN }, signal: controller.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    if (d && Array.isArray(d.jogos)) { PRE_DIA.data = d; PRE_DIA.ts = Date.now(); PRE_DIA.erro = null; }
+  } catch (e) {
+    PRE_DIA.erro = e.message;
+    console.error('[observador] jogos-do-dia (prelive):', e.message);
+  } finally { clearTimeout(timeoutId); }
+}
+setInterval(atualizarPreDia, 60 * 1000);
+setTimeout(atualizarPreDia, 8000);
+
+const MULT_FILE = path.join(DATA_DIR, 'multiplas_dia.json');
+function lerMultiplasDia() {
+  try {
+    const d = JSON.parse(fs.readFileSync(MULT_FILE, 'utf8'));
+    if (d && d.data === dataHoje()) return d;
+  } catch (e) { /* sem arquivo ainda */ }
+  return { data: dataHoje(), texto: '' };
+}
+// formato: blocos separados por linha em branco; 1ª linha "Nome | tipo" (tipo: over25, fav ou btts); depois um jogo por linha ("Ajax x ADO")
+function parseMultiplas(texto) {
+  return String(texto || '').split(/\n\s*\n/)
+    .map(b => b.split('\n').map(l => l.trim()).filter(Boolean))
+    .filter(b => b.length)
+    .map(b => {
+      const [cab, ...pernas] = b;
+      const [nome, tipoRaw] = cab.split('|').map(x => x.trim());
+      const tr = tipoRaw || '';
+      const tipo = /fav/i.test(tr) ? 'fav' : /btts|ambas/i.test(tr) ? 'btts' : 'over25';
+      return { nome: nome || 'Múltipla', tipo, pernas };
+    });
+}
+
+const obsNorm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+function obsLinhasPre() {
+  const d = PRE_DIA.data;
+  if (!d) return null;
+  const vivos = {};
+  for (const e of Object.values(estadoLive)) if (e && e.jogo) vivos[obsNorm(e.jogo.mandante) + '|' + obsNorm(e.jogo.visitante)] = e;
+  return d.jogos.map(j => {
+    const fav = (j.odd_casa != null && j.odd_fora != null) ? Math.min(j.odd_casa, j.odd_fora) : null;
+    const favLado = (j.odd_casa != null && j.odd_fora != null) ? (j.odd_casa <= j.odd_fora ? 'casa' : 'fora') : null;
+    const vivo = vivos[obsNorm(j.mandante) + '|' + obsNorm(j.visitante)] || null;
+    let c = null, f = null, final = false, ao = null;
+    if (j.ft) { c = j.ft.c; f = j.ft.f; final = true; }
+    else if (vivo && vivo.jogo) {
+      const jg = vivo.jogo;
+      c = Number(jg.gols_casa); f = Number(jg.gols_fora);
+      if (isNaN(c) || isNaN(f)) { c = null; f = null; }
+      if (jg.tempo === 'Encerrado' || vivo.encerrado) final = true;
+      else ao = jg.tempo === 'Intervalo' ? 'Intervalo' : (jg.tempo ? jg.tempo + "'" : '');
+    }
+    return { j, fav, favLado, c, f, final, ao,
+      o25: j.odds && j.odds.o25 ? j.odds.o25 : null, btts: j.odds && j.odds.btts ? j.odds.btts : null };
+  });
+}
+
+function obsResultadoPre(tipo, r) {
+  const ok = (txt) => `<span style="color:#7ee2b8;font-weight:600;">${txt}</span>`;
+  const ruim = (txt) => `<span style="color:#f08a85;font-weight:600;">${txt}</span>`;
+  const mut = (txt) => `<span style="color:#a8a8b0;">${txt}</span>`;
+  if (r.c == null || r.f == null) return { html: mut('pendente'), st: 'p' };
+  const tot = r.c + r.f;
+  const plac = `${r.c}x${r.f}`;
+  const sufixo = r.final ? ` (FT ${plac})` : ` (${r.ao || 'ao vivo'} ${plac})`;
+  if (tipo === 'over25') {
+    if (tot >= 3) return { html: ok('✅ green' + sufixo), st: 'g' };
+    if (r.final) return { html: ruim('❌ red' + sufixo), st: 'r' };
+    return { html: mut('ao vivo ' + (r.ao || '') + ' ' + plac), st: 'v' };
+  }
+  if (tipo === 'btts') {
+    if (r.c >= 1 && r.f >= 1) return { html: ok('✅ green' + sufixo), st: 'g' };
+    if (r.final) return { html: ruim('❌ red' + sufixo), st: 'r' };
+    return { html: mut('ao vivo ' + (r.ao || '') + ' ' + plac), st: 'v' };
+  }
+  // fav: favorito vence e Over 2,5
+  const favGanhando = r.favLado === 'casa' ? r.c > r.f : r.f > r.c;
+  if (r.final) return (favGanhando && tot >= 3) ? { html: ok('✅ green' + sufixo), st: 'g' } : { html: ruim('❌ red' + sufixo), st: 'r' };
+  return { html: mut('ao vivo ' + (r.ao || '') + ' ' + plac + (favGanhando && tot >= 3 ? ' · no caminho' : '')), st: 'v' };
+}
+
+function obsListasPre() {
+  const linhas = obsLinhasPre();
+  if (!linhas) return null;
+  const o25 = linhas.filter(r => r.o25 && r.o25.m != null && r.o25.m < 1.49);
+  const fav = o25.filter(r => r.fav != null && r.fav <= 1.50);
+  const btts = linhas.filter(r => r.btts && r.btts.m != null && r.btts.j != null).map(r => {
+    const m = r.btts.m, ju = r.btts.j;
+    const regra = (m >= 2.00 && ju >= 2.10) ? 'C2' : ((m >= 1.90 && ju >= 1.90) ? 'C1' : null);
+    return regra ? Object.assign({}, r, { regra }) : null;
+  }).filter(Boolean);
+  return { linhas, o25, fav, btts };
+}
+
+function obsTabelaPre(titulo, sub, cab, linhasHTML, resumo) {
+  return `<div class="obs-prebox"><div class="obs-pretit">${titulo} <span class="ms-muted ms-small">· ${sub}</span></div>` +
+    (resumo ? `<div class="ms-muted ms-small" style="margin:4px 0 8px;">${resumo}</div>` : '') +
+    `<div style="overflow-x:auto;"><table class="obs-tbl"><tr>${cab.map(c => `<th>${c}</th>`).join('')}</tr>${linhasHTML}</table></div></div>`;
+}
+
+function obsResumoStatus(sts) {
+  const n = (k) => sts.filter(s => s === k).length;
+  return `${n('g')} green · ${n('r')} red · ${n('v') + n('p')} pendente(s)`;
+}
+
+function obsMontaPre(pre) {
+  if (!pre.length) return '';
+  const L = obsListasPre();
+  if (!L) return `<div class="obs-prebox"><span class="ms-muted ms-small">Lista pré-jogo ainda não chegou do prelive${PRE_DIA.erro ? ' (' + obsEsc(PRE_DIA.erro) + ')' : ''}.</span></div>`;
+  const out = [];
+  const fmt = (v) => (v == null ? '–' : fmtO(v));
+  const aTag = (r) => (r.o25.j != null && r.o25.j >= 1.49 ? '<b style="color:#7ee2b8;">sim</b>' : 'não');
+  if (pre.includes('fav')) {
+    const sts = [];
+    const rows = L.fav.map(r => { const res = obsResultadoPre('fav', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.fav)}</td><td>${fmt(r.o25.m)} <span class="ms-muted">(justa ${fmt(r.o25.j)})</span></td><td>${aTag(r)}</td><td>${res.html}</td></tr>`; }).join('');
+    out.push(obsTabelaPre('Favorito até 1,50 com Over 2,5 abaixo de 1,49', `${L.fav.length} jogo(s)`, ['Hora', 'Jogo', 'Favorito', 'O2,5 mercado', 'Regra A', 'Resultado'], rows, obsResumoStatus(sts)));
+  }
+  if (pre.includes('o25')) {
+    const sts = [];
+    const rows = L.o25.map(r => { const res = obsResultadoPre('over25', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.o25.m)}</td><td>${fmt(r.o25.j)}</td><td>${aTag(r)}</td><td>${fmt(r.fav)}</td><td>${res.html}</td></tr>`; }).join('');
+    out.push(obsTabelaPre('Over 2,5 de mercado abaixo de 1,49', `${L.o25.length} jogo(s) · Regra A = justa ≥ 1,49`, ['Hora', 'Jogo', 'O2,5 mercado', 'Justa', 'Regra A', 'Favorito', 'Resultado'], rows, obsResumoStatus(sts)));
+  }
+  if (pre.includes('btts')) {
+    const sts = [];
+    const rows = L.btts.map(r => { const res = obsResultadoPre('btts', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.btts.m)}</td><td>${fmt(r.btts.j)}</td><td>${r.regra === 'C2' ? '<b style="color:#7ee2b8;">C1 e C2</b>' : 'C1'}</td><td>${fmt(r.fav)}</td><td>${res.html}</td></tr>`; }).join('');
+    out.push(obsTabelaPre('BTTS pré-jogo', `${L.btts.length} jogo(s) · C1: mercado ≥ 1,90 e justa ≥ 1,90 · C2: mercado ≥ 2,00 e justa ≥ 2,10`, ['Hora', 'Jogo', 'BTTS mercado', 'Justa', 'Regra', 'Favorito', 'Resultado'], rows, obsResumoStatus(sts)));
+  }
+  if (pre.includes('mult')) out.push(obsMontaMultiplas(L));
+  return out.join('');
+}
+
+function obsAcharJogoPre(L, perna) {
+  const partes = String(perna).split(/\s+x\s+/i).map(obsNorm).filter(Boolean);
+  if (!partes.length) return null;
+  const bate = (a, b) => a.length >= 3 && b.length >= 3 && (a.includes(b) || b.includes(a));
+  return L.linhas.find(r => {
+    const h = obsNorm(r.j.mandante), v = obsNorm(r.j.visitante);
+    if (partes.length >= 2) return bate(h, partes[0]) && bate(v, partes[1]);
+    return bate(h, partes[0]) || bate(v, partes[0]);
+  }) || null;
+}
+
+function obsMontaMultiplas(L) {
+  const salvo = lerMultiplasDia();
+  const lista = parseMultiplas(salvo.texto);
+  const cards = lista.map(m => {
+    let oddTot = 1, todasComOdd = true, sts = [];
+    const pernas = m.pernas.map(p => {
+      const r = obsAcharJogoPre(L, p);
+      if (!r) { todasComOdd = false; sts.push('p'); return `<div class="obs-perna"><span>${obsEsc(p)}</span><span class="ms-muted">não achei no pré-jogo de hoje</span></div>`; }
+      const tipoRes = m.tipo === 'btts' ? 'btts' : (m.tipo === 'fav' ? 'fav' : 'over25');
+      const res = obsResultadoPre(tipoRes, r);
+      sts.push(res.st);
+      const odd = m.tipo === 'btts' ? (r.btts && r.btts.m) : (m.tipo === 'fav' ? null : (r.o25 && r.o25.m));
+      if (m.tipo !== 'fav') { if (odd != null) oddTot *= odd; else todasComOdd = false; }
+      const rotOdd = m.tipo === 'fav' ? `fav ${r.fav != null ? fmtO(r.fav) : '–'}` : (odd != null ? fmtO(odd) : 'sem odd');
+      return `<div class="obs-perna"><span>${obsEsc(r.j.hora)} · ${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)} <span class="ms-muted">· ${rotOdd}</span></span><span>${res.html}</span></div>`;
+    }).join('');
+    const nG = sts.filter(s => s === 'g').length, nR = sts.filter(s => s === 'r').length;
+    const status = nR ? '<b style="color:#f08a85;">❌ perdida (uma perna red)</b>' : (nG === m.pernas.length && m.pernas.length ? '<b style="color:#7ee2b8;">✅ GREEN</b>' : `⏳ ${nG} de ${m.pernas.length} verdes`);
+    const rot = m.tipo === 'btts' ? 'BTTS' : (m.tipo === 'fav' ? 'Favorito + Over 2,5' : 'Over 2,5');
+    const oddTxt = m.tipo === 'fav' ? '' : (todasComOdd && m.pernas.length ? ` · odd total ≈ ${oddTot.toFixed(2).replace('.', ',')}` : '');
+    return `<div class="obs-prebox" style="margin-bottom:10px;"><div class="obs-pretit">${obsEsc(m.nome)} <span class="ms-muted ms-small">· ${rot} · ${m.pernas.length} jogo(s)${oddTxt}</span></div><div style="margin:6px 0;">${pernas}</div><div style="font-size:13px;">${status}</div></div>`;
+  }).join('');
+  const editor = `<details class="obs-prebox" style="margin-top:8px;"><summary style="cursor:pointer;font-size:13px;color:#c9d1d9;">Editar as múltiplas de hoje</summary>` +
+    `<p class="ms-muted ms-small" style="margin:8px 0;">Um bloco por múltipla, separados por linha em branco. 1ª linha: Nome | tipo (over25, fav ou btts). Depois, um jogo por linha (ex.: Ajax x ADO).</p>` +
+    `<textarea id="obs-mtxt" rows="9" style="width:100%;box-sizing:border-box;background:#101012;color:#e4e4e7;border:1px solid #3a3a40;border-radius:8px;padding:8px;font-size:13px;">${obsEsc(salvo.texto)}</textarea>` +
+    `<button class="obs-sbtn" data-act="msave">Salvar múltiplas</button> <span id="obs-msg" class="ms-muted ms-small"></span></details>`;
+  return `<div style="margin-bottom:6px;"><div class="obs-pretit" style="margin-bottom:8px;">Múltiplas do dia</div>${cards || '<p class="ms-muted ms-small">Nenhuma múltipla salva hoje. Abra "Editar" e cole os jogos.</p>'}${editor}</div>`;
+}
+
+function montarObservador(sel, pre) {
   const hoje = dataHoje();
   const ativos = Object.entries(estadoLive).filter(([, e]) => !e.encerrado && e.jogo);
-  const comAlerta = [], outros = [];
-  for (const [jogoId, estado] of ativos) {
-    const jogo = estado.jogo;
-    const item = { jogoId, jogo, estado, eventosHTML: obsBlocoIndicadores(jogo, estado, hoje), tags: tagsObs(jogo, estado, hoje) };
-    ((estado.alertasObs || []).length ? comAlerta : outros).push(item);
-  }
-  const ultimoTs = (it) => Math.max(...it.estado.alertasObs.map(a => a.ts || 0));
-  comAlerta.sort((a, b) => ultimoTs(b) - ultimoTs(a));
+  const todos = ativos.map(([jogoId, estado]) => ({ jogoId, jogo: estado.jogo, estado, tags: tagsObs(estado.jogo, estado, hoje) }));
+  const temAlerta = (it) => (it.estado.alertasObs || []).length > 0;
+  const ultimoTs = (it) => Math.max(0, ...(it.estado.alertasObs || []).map(a => a.ts || 0));
 
   const counts = {};
-  for (const f of OBS_FILTROS) counts[f] = f === 'tudo' ? outros.length : outros.filter(it => it.tags.includes(f)).length;
+  for (const f of OBS_FILTROS_NOVOS) counts[f] = todos.filter(it => it.tags.includes(f)).length;
 
-  const alertas = `<p class="obs-sec" style="margin-top:0;">Alertas ativos (sobem) — ${comAlerta.length} jogo(s) · o mais recente em cima</p>` +
-    (comAlerta.length ? comAlerta.map(it => montaCardObs(it, hoje)).join('') : '<p class="ms-muted ms-small">Nenhum alerta do Telegram ativo agora.</p>');
-
-  let jogos;
+  let lista, tituloLista;
   if (!sel.length) {
-    jogos = '<p class="ms-muted" style="margin:16px 0;">Escolha um filtro acima pra ver os jogos.</p>';
+    lista = todos.filter(temAlerta).sort((a, b) => ultimoTs(b) - ultimoTs(a));
+    tituloLista = `Jogos ao vivo com alerta do Telegram — ${lista.length} jogo(s) · o mais recente em cima`;
   } else {
-    const lista = outros.filter(it => sel.includes('tudo') || sel.some(f => it.tags.includes(f)));
-    lista.sort((a, b) => (b.tags.includes('estr') ? 1 : 0) - (a.tags.includes('estr') ? 1 : 0) || (parseInt(b.jogo.tempo) || 0) - (parseInt(a.jogo.tempo) || 0));
-    jogos = lista.length
-      ? `<p class="obs-sec">Jogos dos filtros marcados — ${lista.length} jogo(s)</p>` + lista.map(it => montaCardObs(it, hoje)).join('')
-      : '<p class="ms-muted" style="margin:16px 0;">Nenhum jogo nesses filtros agora.</p>';
+    lista = todos.filter(it => sel.some(f => it.tags.includes(f)))
+      .sort((a, b) => (temAlerta(b) ? 1 : 0) - (temAlerta(a) ? 1 : 0) || ultimoTs(b) - ultimoTs(a) || (parseInt(b.jogo.tempo) || 0) - (parseInt(a.jogo.tempo) || 0));
+    tituloLista = `Jogos ao vivo dos filtros marcados — ${lista.length} jogo(s)`;
   }
+  const jogos = `<p class="obs-sec" style="margin-top:6px;">${tituloLista}</p>` +
+    (lista.length ? lista.map(it => montaCardObs(it, hoje)).join('') : '<p class="ms-muted" style="margin:16px 0;">Nenhum jogo nesses filtros agora.</p>');
+
+  const L = obsListasPre();
+  const preCounts = { fav: L ? L.fav.length : null, o25: L ? L.o25.length : null, btts: L ? L.btts.length : null, mult: parseMultiplas(lerMultiplasDia().texto).length };
   return {
-    alertas, jogos, counts, hora: horaBRT(),
+    counts, preCounts, pre: obsMontaPre(pre), jogos, hora: horaBRT(),
     titulo: `🔍 Observador — ${ativos.length} jogo(s) ao vivo · não manda nada, só pra acompanhar`,
   };
 }
 
 const OBS_CSS = `
     .obs-sec { font-size:12px; font-weight:600; color:#9a9a96; margin:18px 0 8px; text-transform:uppercase; letter-spacing:.04em; }
-    .obs-chip { font-size:13px; padding:6px 12px; border-radius:8px; border:1px solid #3a3a40; background:transparent; color:#9a9a96; cursor:pointer; margin:0 8px 8px 0; }
+    .obs-chip { font-size:13px; padding:6px 12px; border-radius:8px; border:1px solid #5a5a62; background:transparent; color:#e4e4e7; cursor:pointer; margin:0 8px 8px 0; }
+    .obs-chip.zero { border-style:dashed; border-color:#34343a; color:#84848c; }
     .obs-chip.on { background:#0f6e56; border-color:#0f6e56; color:#fff; font-weight:600; }
+    .obs-chip.pre.on { background:#3a2f0a; border-color:#f0b429; color:#ffe08a; }
+    .obs-n { display:inline-block; min-width:18px; text-align:center; font-size:12px; font-weight:700; background:#2b2b31; color:#fff; border-radius:9px; padding:1px 6px; margin-left:4px; }
+    .obs-chip.zero .obs-n { background:#1d1d21; color:#84848c; font-weight:400; }
+    .obs-top { background:#151518; border:1px solid #2c2c30; border-radius:12px; padding:14px 16px; margin-bottom:14px; }
+    .obs-top h4 { margin:0 0 8px; font-size:13px; font-weight:600; }
+    .obs-ctl { font-size:13px; padding:6px 12px; border-radius:8px; border:1px solid #3a3a40; background:transparent; color:#c9d1d9; cursor:pointer; margin-left:8px; }
+    .obs-ctl.on { border-color:#4fd1c5; color:#4fd1c5; background:#0f2e2b; font-weight:600; }
+    .obs-prebox { background:#151518; border:1px solid #4a3d12; border-radius:12px; padding:14px 16px; margin-bottom:12px; }
+    .obs-pretit { font-size:15px; font-weight:600; }
+    .obs-tbl { border-collapse:collapse; width:100%; }
+    .obs-tbl th { font-size:11px; font-weight:600; color:#a8a8b0; text-align:left; padding:6px 8px; border-bottom:1px solid #2c2c30; text-transform:uppercase; letter-spacing:.04em; }
+    .obs-tbl td { font-size:13px; color:#e4e4e7; padding:7px 8px; border-bottom:1px solid #1f1f23; }
+    .obs-perna { display:flex; justify-content:space-between; gap:10px; font-size:13px; padding:5px 0; border-bottom:1px solid #1f1f23; flex-wrap:wrap; }
     .obs-sbtn { font-size:12px; margin-top:10px; padding:5px 10px; border-radius:8px; border:1px solid #3a3a40; background:transparent; color:#c9d1d9; cursor:pointer; }
     .obs-stats { margin-top:10px; border-top:1px solid #2c2c30; padding-top:10px; }
     .obs-tab { font-size:12px; padding:4px 10px; border-radius:8px; border:1px solid #3a3a40; background:transparent; color:#9a9a96; cursor:pointer; margin-right:6px; }
@@ -4303,18 +4536,29 @@ const OBS_CSS = `
 
 const OBS_JS = `<script>
 (function(){
-  var KF='futats_obs_filtros', KS='futats_obs_estado';
-  var CH=[['tudo','Tudo'],['estr','Jogos com estratégia'],['sem','Sem estratégia'],['tend','Tendência de gols'],['fav','Favorito até 1,60'],['tres16','3 ind. fav > 1,60'],['o25','Over 2,5 pré < 1,49'],['btts','BTTS']];
-  function ld(k){try{var v=localStorage.getItem(k);return v?JSON.parse(v):{}}catch(e){return {}}}
+  var KF='futats_obs_filtros2', KS='futats_obs_estado', KP='futats_obs_pre', KA='futats_obs_ativos';
+  var CH=[['tres_fa','3 indicadores com estratégia'],['tres_menor','3 indicadores fav < 1,60'],['tres_maior','3 indicadores fav > 1,60'],['combo','Combo forte'],['clau','Back favorito Claudinho'],['bot','Estratégias do Bot'],['nome','Estratégias com nome']];
+  var PR=[['fav','Favoritos'],['o25','Over 2,5 < 1,49'],['btts','BTTS'],['mult','Múltiplas']];
+  function ld(k,d){try{var v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}}
   function sv(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
-  var F=ld(KF), ST=ld(KS), counts={};
+  var F=ld(KF,{}), ST=ld(KS,{}), P=ld(KP,{}), SA=ld(KA,false), counts={}, pc={};
   function chips(){
     var h='';
     for(var i=0;i<CH.length;i++){
-      var k=CH[i][0], on=F[k]?1:0;
-      h+='<button class="obs-chip'+(on?' on':'')+'" data-act="f" data-f="'+k+'">'+(on?'✓ ':'')+CH[i][1]+' ('+(counts[k]||0)+')</button>';
+      var k=CH[i][0], on=F[k]?1:0, n=counts[k]||0;
+      if(SA && !n && !on) continue;
+      h+='<button class="obs-chip'+(on?' on':(n?'':' zero'))+'" data-act="f" data-f="'+k+'">'+CH[i][1]+'<span class="obs-n">'+n+'</span></button>';
     }
     document.getElementById('obs-chips').innerHTML=h;
+    var b=document.getElementById('obs-sa'); if(b){ b.className='obs-ctl'+(SA?' on':''); b.textContent=SA?'Mostrando só os ativos':'Mostrar só os ativos'; }
+  }
+  function pres(){
+    var h='';
+    for(var i=0;i<PR.length;i++){
+      var k=PR[i][0], on=P[k]?1:0, n=pc[k];
+      h+='<button class="obs-chip pre'+(on?' on':'')+'" data-act="p" data-p="'+k+'">'+PR[i][1]+'<span class="obs-n">'+(n==null?'–':n)+'</span></button>';
+    }
+    document.getElementById('obs-pres').innerHTML=h;
   }
   function aplica(){
     var cs=document.querySelectorAll('.obs-card');
@@ -4329,12 +4573,13 @@ const OBS_JS = `<script>
     }
   }
   function carrega(){
-    var f=Object.keys(F).join(',');
-    fetch('/observador/fragmento?f='+encodeURIComponent(f),{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
-      document.getElementById('obs-alertas').innerHTML=d.alertas;
+    var f=Object.keys(F).join(','), p=Object.keys(P).join(',');
+    fetch('/observador/fragmento?f='+encodeURIComponent(f)+'&p='+encodeURIComponent(p),{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
+      var ae=document.activeElement, editando=ae && ae.closest && ae.closest('#obs-pre');
+      if(!editando) document.getElementById('obs-pre').innerHTML=d.pre||'';
       document.getElementById('obs-jogos').innerHTML=d.jogos;
       document.getElementById('obs-cnt').textContent=d.titulo;
-      counts=d.counts||{}; chips(); aplica();
+      counts=d.counts||{}; pc=d.preCounts||{}; chips(); pres(); aplica();
       document.getElementById('obs-upd').textContent='Atualizado às '+d.hora+' · próxima atualização em 30s';
     }).catch(function(){ document.getElementById('obs-upd').textContent='Falha ao atualizar — tentando de novo em 30s'; });
   }
@@ -4342,23 +4587,45 @@ const OBS_JS = `<script>
     var el=e.target.closest('[data-act]'); if(!el) return;
     var a=el.getAttribute('data-act');
     if(a==='f'){ var k=el.getAttribute('data-f'); if(F[k]) delete F[k]; else F[k]=1; sv(KF,F); chips(); carrega(); return; }
+    if(a==='p'){ var q=el.getAttribute('data-p'); if(P[q]) delete P[q]; else P[q]=1; sv(KP,P); pres(); carrega(); return; }
+    if(a==='sa'){ SA=!SA; sv(KA,SA); chips(); return; }
+    if(a==='limpa'){ F={}; sv(KF,F); chips(); carrega(); return; }
+    if(a==='msave'){
+      var tx=document.getElementById('obs-mtxt'), ms=document.getElementById('obs-msg');
+      fetch('/observador/multiplas',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({texto:tx.value})}).then(function(r){return r.json()}).then(function(d){
+        if(ms) ms.textContent=d.ok?'salvo':'não salvou'; if(d.ok){ tx.blur(); carrega(); }
+      }).catch(function(){ if(ms) ms.textContent='erro de rede'; });
+      return;
+    }
     var c=el.closest('.obs-card'); if(!c) return;
     var id=c.getAttribute('data-id'); var s=ST[id]||(ST[id]={});
     if(a==='stats'){ s.s=!s.s; } else if(a==='tab'){ s.t=el.getAttribute('data-t'); s.s=true; }
     sv(KS,ST); aplica();
   });
-  chips(); carrega(); setInterval(carrega,30000);
+  chips(); pres(); carrega(); setInterval(carrega,30000);
 })();
 </script>`;
 
 app.get('/observador/fragmento', (req, res) => {
   try {
-    const sel = String(req.query.f || '').split(',').filter(f => OBS_FILTROS.includes(f));
+    const sel = String(req.query.f || '').split(',').filter(f => OBS_FILTROS_NOVOS.includes(f));
+    const pre = String(req.query.p || '').split(',').filter(p => OBS_PRE_LISTAS.includes(p));
     res.set('Cache-Control', 'no-store');
-    res.json(montarObservador(sel));
+    res.json(montarObservador(sel, pre));
   } catch (e) {
     console.error('[observador] fragmento:', e.message);
     res.status(500).json({ erro: e.message });
+  }
+});
+
+app.post('/observador/multiplas', (req, res) => {
+  try {
+    const texto = String((req.body && req.body.texto) || '').slice(0, 20000);
+    fs.writeFileSync(MULT_FILE, JSON.stringify({ data: dataHoje(), texto }), 'utf8');
+    res.json({ ok: true });
+  } catch (e) {
+    console.error('[observador] salvar múltiplas:', e.message);
+    res.status(500).json({ ok: false });
   }
 });
 
@@ -4366,12 +4633,19 @@ app.get('/observador', (req, res) => {
   const shell =
     `<p class="ms-muted" id="obs-cnt" style="margin-bottom:12px;">🔍 Observador — carregando…</p>` +
     `<p style="margin-bottom:16px;"><a href="/observador/historico" style="color:#4fd1c5;">📜 Ver histórico de hoje</a> &middot; <a href="/combo-possiveis" style="color:#4fd1c5;">⭐ Combos possíveis do dia</a></p>` +
-    `<div id="obs-alertas"></div>` +
-    `<p class="obs-sec" style="margin-top:22px;">Filtros — mostra pelo menos um dos marcados</p>` +
-    `<div id="obs-chips"></div><p id="obs-upd" class="ms-muted ms-small"></p>` +
+    `<div class="obs-top">` +
+      `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;"><h4 style="color:#7ee2b8;">Alertas ao vivo <span class="ms-muted" style="font-weight:400;">· marcando, filtra os jogos abaixo (pelo menos um dos marcados)</span></h4>` +
+      `<div><button class="obs-ctl" id="obs-sa" data-act="sa">Mostrar só os ativos</button><button class="obs-ctl" data-act="limpa">Limpar</button></div></div>` +
+      `<div id="obs-chips"></div>` +
+      `<h4 style="color:#f0b429;margin-top:12px;">Listas pré-jogo <span class="ms-muted" style="font-weight:400;">· abrem a lista do dia e não filtram os jogos ao vivo</span></h4>` +
+      `<div id="obs-pres"></div>` +
+    `</div>` +
+    `<div id="obs-pre"></div>` +
+    `<p id="obs-upd" class="ms-muted ms-small"></p>` +
     `<div id="obs-jogos"></div>`;
   res.send(msPaginaHTML(shell, { semRefresh: true, css: OBS_CSS, script: OBS_JS }));
 });
+
 
 // ════════════════════════════════════════════════════════════════
 // ── 23/09 — FEATURE 1: "Combos possíveis do dia" — mostra, ANTES  ──
@@ -4461,7 +4735,7 @@ app.get('/observador/historico', (req, res) => {
 });
 
 app.get('/', (req, res) => res.json({
-  status: 'ok', version: 'server_94',
+  status: 'ok', version: 'server_95',
   pendentes: pendentes.filter(p => p.result === 'pendente').length,
   jogos_live: Object.keys(estadoLive).filter(k => !estadoLive[k].encerrado).length,
   uptime: Math.floor(process.uptime()) + 's'
@@ -4940,7 +5214,8 @@ app.listen(PORT, async () => {
   agendarHoraBRT(0,  0, enviarResumoECard);
 
   await sendTelegram(
-    '🚀 <b>FUTATS Server v94 iniciado!</b>\n' +
+    '🚀 <b>FUTATS Server v95 iniciado!</b>\n' +
+    '🆕 🔍 Observador reformulado (só página): 7 filtros ao vivo (3 indicadores c/ estratégia · fav < 1,60 · fav > 1,60 · Combo forte · Claudinho · Estratégias do Bot · Estratégias com nome) · listas pré-jogo (Favoritos, Over 2,5 < 1,49, BTTS, Múltiplas) · cartão com o minuto de cada alerta e odds mercado x calculadora no rodapé · sem régua\n' +
     '🆕 🔍 Observador novo (só página, nada muda nos alertas): alertas do Telegram sobem no topo com o minuto e a régua do minuto do alerta · filtros "pelo menos um" · indicadores por tempo · estatísticas por tempo escondidas até abrir · atualiza a cada 30s sem perder filtros\n' +
     '🆕 👾 Alerta BACK FAVORITO CLAUDINHO (validação): aos 20\' em 0x0, favorito com odd acima de 1,30 e 5+ chutes a mais que o adversário até o min 20 → odds justas/mínimas de Favorito vence, Dupla chance, Over 0,5, Over 1,5 e Over 2,5, com resultado automático no fim do jogo\n' +
     '🆕 🔥 3 Indicadores com favorito ACIMA de 1,6 + Ambas Marcam xG ou Felipe Over 1,5 (estratégias pré-jogo): agora alerta no Telegram com a odd justa e a MÍNIMA do minuto do alerta — 0x0 → Over 1,5 (jogo todo); com 1 gol → Over 1,5 (+1 gol) e Over 2,5 (+2 gols). Sem Over HT. Tem GREEN/RED automático (validação, amostra pequena). Seleção IA não entra\n' +
