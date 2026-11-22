@@ -574,6 +574,7 @@ app.get('/interno/confiabilidade', checarTokenInterno, (req, res) => {
         over35: confLocal.gols.over35,
         overHT: confLocal.gols.overHT,     // = Over 0,5 HT combinado
         over15HT: confLocal.gols.over15HT, // = Over 1,5 HT combinado
+        btts: confLocal.gols.btts,         // 22/11 — Ambas marcam da calculadora (%), pro observador mostrar BTTS mercado x calc
       }
     : null;
 
@@ -591,6 +592,61 @@ app.get('/interno/confiabilidade', checarTokenInterno, (req, res) => {
   });
 });
 
+
+// 22/11 — Lista dos jogos de HOJE (com odds de mercado, justas da calculadora e placar final),
+// consumida pelo observador do server live pras listas pré-jogo (Favoritos, Over 2,5 < 1,49, BTTS, Múltiplas).
+// Mesma proteção do /interno/confiabilidade (INTERNAL_TOKEN, rede privada).
+app.get('/interno/jogos-do-dia', checarTokenInterno, (req, res) => {
+  try {
+    const hoje = hojeBrasilia();
+    const mapa = carregarOdds();
+    const num = (v) => (v != null && v !== '' && isFinite(Number(v)) ? Number(v) : null);
+    const par = (real, pct) => {
+      const justa = oddJusta(pct);
+      return { m: num(real), j: justa != null ? Number(justa.toFixed(2)) : null };
+    };
+    const jogos = store
+      .getAllGames()
+      .filter((j) => j.data && j.data.slice(0, 10) === hoje)
+      .sort((a, b) => (a.hora || '').localeCompare(b.hora || ''))
+      .map((j) => {
+        const o = oddsDoJogo(mapa, j);
+        const g = (j.calculo && j.calculo.gols) || {};
+        const r = j.resultado_final && j.resultado_final.golsCasa != null && j.resultado_final.golsFora != null ? j.resultado_final : null;
+        const confPaga = j.analisado ? j.analise_estruturada || {} : null;
+        const confLocal = j.calculado ? j.calculo || {} : null;
+        return {
+          id: j.id,
+          hora: j.hora,
+          liga: `${j.pais || ''} — ${j.campeonato || ''}`,
+          mandante: j.mandante,
+          visitante: j.visitante,
+          odd_casa: num(j.odd_casa),
+          odd_empate: num(j.odd_empate),
+          odd_fora: num(j.odd_fora),
+          odds: o
+            ? {
+                o15: par(o.over_15_back, g.over15),
+                o25: par(o.over_25_back, g.over25),
+                o35: par(o.over_35_back, g.over35),
+                btts: par(o.btts_yes_back, g.btts),
+                ht05: par(o.over_05_ht_back, g.overHT),
+              }
+            : null,
+          captura: o ? horaCaptura(o) : null,
+          conf: {
+            favorito: (confPaga && confPaga.favorito) || (confLocal && confLocal.favorito && confLocal.favorito.nivel) || '-',
+            gols: (confPaga && confPaga.gols) || (confLocal && confLocal.gols && confLocal.gols.nivel) || '-',
+          },
+          ft: r ? { c: r.golsCasa, f: r.golsFora, htc: r.htCasa != null ? r.htCasa : null, htf: r.htFora != null ? r.htFora : null } : null,
+        };
+      });
+    res.json({ data: hoje, total: jogos.length, jogos });
+  } catch (e) {
+    console.error('[interno] jogos-do-dia:', e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
 
 // ── 31/10 — Histórico de valor ────────────────────────────────────────
 // Pra cada jogo encerrado: pega a ÚLTIMA odd capturada antes do início
