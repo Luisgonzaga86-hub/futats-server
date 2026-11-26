@@ -645,6 +645,7 @@ function montarTextoValidacao(ni, jogo, estado, tempoDisplay, placarAtualDisplay
   }
   if (ni.estrategiasTexto) partes.push(ni.estrategiasTexto);
   partes.push(`➜ ENTRAR: ${ni.mercadoTexto}`);
+  if (ni.minimaTxt) partes.push(ni.minimaTxt); // 26/11 (v96)
   if (ni.linhaOddJogo) partes.push(ni.linhaOddJogo);
   if (ni.linhaOddJogoHT) partes.push(ni.linhaOddJogoHT);
   partes.push(`📊 Placar atual: ${placarAtualDisplay} · ${tempoDisplay}'`);
@@ -772,10 +773,13 @@ async function processarTrocacaoTempestade(jogo, estado, jogoId, hoje) {
     estado.validacaoIndex = validacaoNovosIndicadores.length - 1;
 
     if (registro.oficial) {
+      registro.noCard = true; // 26/11 (v96): o Combo agora é uma linha do card do jogo (sem mensagem/green-red separados)
       await aguardarConfiabilidade(jogoId, estado, jogo); // 16/11
-      const texto = montarTextoValidacao(ni, jogo, estado, tempoNum, placarAtual);
-      const ids = await sendTelegramOficial(texto);
-      estado.validacaoMsgIds = ids;
+      await dispararOuAtualizarConsolidado(jogo, estado, 'combo_forte', tempoNum, placarAtual, {
+        comboEntrada: { tipo: 'over_ht', texto: mercadoLabel, placarBase: placarAtual },
+        comboMinimaTxt: null,
+        detalhe: `${ni.label} (${ni.minutoBatido}')${ni.estrategiasTexto ? ' + ' + ni.estrategiasTexto : ''}`,
+      });
     }
     return;
   }
@@ -829,13 +833,21 @@ async function processarTrocacaoTempestade(jogo, estado, jogoId, hoje) {
       }
     }
 
+    // 26/11 (v96) — Combo do 41': só alerta com favorito até 1,60 (estudo: 88–94% de +1 gol; acima de 1,60 cai pra 81% e a odd não paga)
+    const oddFavB = oddFavoritoDoJogo(jogo);
+    const favOkB = oddFavB != null && oddFavB <= COMBO41_FAV_MAX;
+    if (favOkB) {
+      const minB = oddFavB <= 1.3 ? 1.11 : 1.20;
+      ni.minimaTxt = `📐 Combo do 41' (estudo 26/11): Over limite (+1 gol) só com odd ≥ ${fmtMin(minB)} (favorito ${fmtLinha(oddFavB.toFixed(2))})`;
+    }
     const registro = {
       jogoId, jogo: `${jogo.mandante} x ${jogo.visitante}`, data: hoje,
       tipo: ni.tipo, minutoBatido: ni.minutoBatido, placarNoMomento: ni.placarNoMomento,
       bucket: ni.bucketNoMomento, mercado: ni.mercadoTexto, caso: 'B_janela_41_45',
       comboEstrategias: comboGol.length ? comboGol : null,
       filtroChutes: filtroChutesInfo,
-      oficial: comboGol.length > 0 || !!(filtroChutesInfo && filtroChutesInfo.passou),
+      oddFavorito: oddFavB,
+      oficial: (comboGol.length > 0 || !!(filtroChutesInfo && filtroChutesInfo.passou)) && favOkB,
       status: 'pendente',
     };
     validacaoNovosIndicadores.push(registro);
@@ -843,10 +855,14 @@ async function processarTrocacaoTempestade(jogo, estado, jogoId, hoje) {
     estado.validacaoIndex = validacaoNovosIndicadores.length - 1;
 
     if (registro.oficial) {
+      registro.noCard = true; // 26/11 (v96)
       await aguardarConfiabilidade(jogoId, estado, jogo); // 16/11
-      const texto = montarTextoValidacao(ni, jogo, estado, tempoNum, placarAtual);
-      const ids = await sendTelegramOficial(texto);
-      estado.validacaoMsgIds = ids;
+      await dispararOuAtualizarConsolidado(jogo, estado, 'combo_forte', tempoNum, placarAtual, {
+        comboEntrada: { tipo: 'over_limite', texto: 'Over limite (+1 gol)', placarBase: placarAtual },
+        comboMinimaTxt: ni.minimaTxt || null,
+        rotulo: comboGol.length ? null : '⚡🥊 Combo (filtro de chutes)',
+        detalhe: `${ni.label} (${ni.minutoBatido}') · placar segue igual até o ${tempoNum}'${ni.estrategiasTexto ? ' + ' + ni.estrategiasTexto : ''}`,
+      });
     }
     return;
   }
@@ -870,7 +886,7 @@ async function confirmarValidacaoNoHT(jogo, estado) {
   registro.status = green ? 'green' : 'red';
   registro.htFinal = `${golsCasaHT}x${golsForaHT}`;
   salvarArquivo(VALIDACAO_FILE, validacaoNovosIndicadores);
-  if (!registro.oficial) return;
+  if (!registro.oficial || registro.noCard) return;
 
   const emoji = green ? '✅ GREEN' : '❌ RED';
   const texto = `${emoji} — ${registro.tipo === 'trocacao_gonza' ? '🥊 Trocação Gonza' : '⛈️ Tempestade Cruzada Gonza'}\n⚽ ${registro.jogo}\n⏱ ${registro.minutoBatido}' · 📊 ${registro.placarNoMomento} → HT: ${registro.htFinal}\n➜ Mercado: ${registro.mercado}`;
@@ -891,7 +907,7 @@ async function confirmarValidacaoNoFim(estado, golsCasaFT, golsForaFT, placarFT)
   registro.status = green ? 'green' : 'red';
   registro.ftFinal = placarFT;
   salvarArquivo(VALIDACAO_FILE, validacaoNovosIndicadores);
-  if (!registro.oficial) return;
+  if (!registro.oficial || registro.noCard) return;
 
   const emoji = green ? '✅ GREEN' : '❌ RED';
   const texto = `${emoji} — ${registro.tipo === 'trocacao_gonza' ? '🥊 Trocação Gonza' : '⛈️ Tempestade Cruzada Gonza'}\n⚽ ${registro.jogo}\n⏱ ${registro.minutoBatido}' · 📊 ${registro.placarNoMomento} → FT: ${registro.ftFinal}\n➜ Mercado: ${registro.mercado}`;
@@ -934,6 +950,7 @@ const LABEL_BUCKET_LIMITE = { '05': 'Over 0,5', '15': 'Over 1,5', '25': 'Over 2,
 const REFORCO_CHUTES_ODD_JUSTA = 1.16;
 
 async function processarReforcoChutesCasoB(jogo, estado, jogoId, hoje) {
+  if (!REFORCO_CASO_B_ATIVO) return; // 26/11 (v96): Reforço Caso B removido dos alertas
   if (estado.reforcoChutesAvaliado) return;
   const ni = estado.novoIndicador;
   if (!ni || ni.caso !== 'B_janela_41_45') return;
@@ -1403,6 +1420,12 @@ async function processarTresIndicadores(jogo, estado, jogoId, hoje) {
   ti.oddMais2 = ti.mais2 ? oddJustaTresInd(golsNoDisparo, terceiro) : null;
   console.log(`[3 indicadores] ${jogoId} → ${ti.resumo} · fav ${oddFav} · ${golsNoDisparo} gol(s) · ${ti.alerta ? 'ALERTA' + (ti.mais2 ? ' (+2 gols também)' : ' (só Limite)') : 'só observador (' + ti.motivoSemAlerta + ')'}`);
 
+  if (ti.favoritoOk && terceiro > ALERTA_CORTE_MIN) { // 26/11 (v96): 3º disparo depois do min 25 não alerta mais
+    ti.alerta = false; ti.mais2 = false; ti.foraDoCorte = true;
+    ti.motivoSemAlerta = `3º disparo depois do min ${ALERTA_CORTE_MIN}`;
+    return;
+  }
+
   if (!ti.alerta) {
     // 09/11 — favorito acima de 1,6: até o min 15 sobe na hora; depois, só se chegar ao intervalo sem gol
     const mercLim = golsNoDisparo === 0 ? 'Over 0,5 Limite' : 'Over 1,5 Limite';
@@ -1416,8 +1439,7 @@ async function processarTresIndicadores(jogo, estado, jogoId, hoje) {
       ti.oddsAlto = o ? { ...o } : {};
     }
     // 17/11 — fav >1,6 + Ambas Marcam xG / Felipe Over 1,5: alerta no Telegram com odd mínima do minuto
-    try { await alertaTresIndFavAltoEstr(jogo, estado, jogoId, hoje, ti, escolhidos, terceiro, golsNoDisparo, oddFav); }
-    catch (e) { console.error(`[3ind fav>1,6 + estr] ${jogoId}:`, e.message); }
+    // 26/11 (v96): alerta '3 Indicadores + estratégia (fav > 1,6)' removido do Telegram (alertaTresIndFavAltoEstr não é mais chamado)
     return;
   }
 
@@ -1656,6 +1678,71 @@ async function confirmarClaudinhoNoFim(jogo, estado) {
     `${e(r.res.win)} Favorito vence · ${e(r.res.dc)} Dupla chance · ${e(r.res.o05)} Over 0,5 · ${e(r.res.o15)} Over 1,5 · ${e(r.res.o25)} Over 2,5`,
   ].join('\n');
   await sendTelegramOficial(texto).catch(() => {});
+}
+
+
+// ── 26/11 (v96) — 📈 OVER 2,5 EM JOGO COM ODD DE FECHAMENTO < 1,49 ────────────────────────────
+// Estudo 26/11 (2.580 jogos com Over 2,5 < 1,49): 0x0 aos 10' → Over 2,5 sai em 67,5% (justa 1,48 · mínima 1,56);
+// 0x0 aos 20' → 60,2% (justa 1,66 · mínima 1,74). Com 1 gol a justa é ~1,15–1,20 (a odd ao vivo quase nunca paga).
+// Alerta 1: quando o jogo começa (até o min 5) e o Over 2,5 de fechamento está abaixo de 1,49.
+// Alertas 2 e 3 (liga/desliga em OVER25_FECH_AVISOS_10_20): aos 10' e aos 20', se segue 0x0, com a odd mínima do minuto.
+const OVER25_FECH_MAX = 1.49;
+const OVER25_FECH_MIN_10 = 1.56;
+const OVER25_FECH_MIN_20 = 1.74;
+const OVER25_FECH_AVISOS_10_20 = true;
+
+async function processarOver25Fechamento(jogo, estado, jogoId, hoje) {
+  if (estado.over25FechDescartado) return;
+  if (estado.passouHT || jogo.tempo === 'Intervalo' || jogo.tempo === 'Encerrado') return;
+  const tempoNum = parseInt(jogo.tempo) || 0;
+  if (!tempoNum) return;
+  const golsCasa = parseInt(jogo.gols_casa) || 0, golsFora = parseInt(jogo.gols_fora) || 0;
+  const total = golsCasa + golsFora;
+  const f = (o) => Number(o).toFixed(2).replace('.', ',');
+
+  if (!estado.over25Fech) {
+    if (tempoNum > 5) { estado.over25FechDescartado = true; return; } // só quem o server viu começar
+    if (total > 0) { estado.over25FechDescartado = true; return; }
+    await aguardarConfiabilidade(jogoId, estado, jogo);
+    const o25 = estado.oddsMercado ? Number(estado.oddsMercado.over25) : NaN;
+    if (!isFinite(o25) || o25 <= 1) return;                       // odd ainda não chegou: tenta no próximo ciclo (até o min 5)
+    if (o25 >= OVER25_FECH_MAX) { estado.over25FechDescartado = true; return; }
+    const partes = [
+      '📈 OVER 2,5 — ODD DE FECHAMENTO ABAIXO DE 1,49',
+      `⚽ <b>${nomesComOdd(jogo)}</b>`,
+      `⏱ ${tempoNum}' · 📊 ${golsCasa}x${golsFora}`,
+      '─────────────────',
+      `Over 2,5 de fechamento: ${f(o25)}`,
+      '➜ Acompanhar ao vivo — Over 2,5 (jogo todo) só se segue 0x0 e a odd for:',
+      `• aos 10': ≥ ${f(OVER25_FECH_MIN_10)}`,
+      `• aos 20': ≥ ${f(OVER25_FECH_MIN_20)}`,
+    ];
+    const cb = blocoConfiabilidadeMsg(estado);
+    if (cb) partes.push('─────────────────', cb);
+    const texto = partes.filter(Boolean).join('\n') + linksExchanges(jogo.urls_exchanges || {});
+    estado.over25Fech = { odd: o25, avisos: {}, avisoIds: {}, avisoTextos: {}, textoInicio: texto, msgIds: await sendTelegramOficial(texto) };
+    console.log(`[over 2,5 fechamento] ${jogoId} → ${f(o25)} · alerta de início enviado`);
+    return;
+  }
+
+  if (!OVER25_FECH_AVISOS_10_20) return;
+  const of = estado.over25Fech;
+  const avisa = async (min, minimaOdd) => {
+    if (of.avisos[min] || total !== 0) return;
+    if (tempoNum < min || tempoNum > min + 3) return;
+    of.avisos[min] = true;
+    const texto = [
+      `📈 OVER 2,5 — ${min}' · 0x0`,
+      `⚽ <b>${nomesComOdd(jogo)}</b>`,
+      `➜ Over 2,5 (jogo todo): entrar só com odd ≥ ${f(minimaOdd)} (fechamento ${f(of.odd)})`,
+    ].join('\n') + linksExchanges(jogo.urls_exchanges || {});
+    of.avisoTextos = of.avisoTextos || {}; of.avisoIds = of.avisoIds || {};
+    of.avisoTextos[min] = texto;
+    of.avisoIds[min] = await sendTelegramOficial(texto);
+    console.log(`[over 2,5 fechamento] ${jogoId} → aviso do min ${min}`);
+  };
+  await avisa(10, OVER25_FECH_MIN_10);
+  await avisa(20, OVER25_FECH_MIN_20);
 }
 
 function tendenciaCantosHTML(estado) {
@@ -1992,6 +2079,7 @@ const STRAT_DISPLAY = {
   lay_manu4:            '⚪ Lay Manu 4',
   back_gonza_xg:        '🔵 Back Gonza com xG',
   lay_xg:               '🟣 Lay xG',
+  combo_forte:          '⭐🥇 Combo Forte',
   am_xg:                '🟤 AM xG',
   over05:               '🟢 Over 0,5 Gonza',
   ambas_marcam_xg:       '🟤 Ambas Marcam xG',
@@ -2009,7 +2097,7 @@ const REGRAS_ENTRADA = {
     oddJustaOverLimiteIsolado: 1.05,
   },
   gol_no_final: {
-    limiteMinuto: 65,
+    limiteMinuto: 60, // 26/11 (v96): alerta só do min 46 ao 60 (depois do 61' o +1 gol cai pra 62%)
     oddJusta: 1.36,
   },
 };
@@ -2355,6 +2443,8 @@ async function monitorarLive() {
       catch (e) { console.error(`[tendência cantos] Erro em ${jogoId}:`, e.message); }
       try { await processarBackFavClaudinho(jogo, estado, jogoId, hoje); }
       catch (e) { console.error(`[claudinho] Erro em ${jogoId}:`, e.message); }
+      try { await processarOver25Fechamento(jogo, estado, jogoId, hoje); }
+      catch (e) { console.error(`[over 2,5 fechamento] Erro em ${jogoId}:`, e.message); }
       try { processarPadraoMin10(jogo, estado, jogoId); }
       catch (e) { console.error(`[padrão min10] Erro em ${jogoId}:`, e.message); }
       try { atualizarAlertasObs(jogo, estado); }
@@ -2395,7 +2485,7 @@ function arquivarJogosEncerrados() {
 }
 
 function montarMsgAlerta(display, jogo, tempo, placarAlerta, placarAtual, links, statusLinha = null) {
-  const fixo    = `${display}\n⚽ <b>${jogo.mandante} x ${jogo.visitante}</b>\n⏱ ${tempo}' · 📊 ${placarAlerta}`;
+  const fixo    = `${display}\n⚽ <b>${nomesComOdd(jogo)}</b>\n⏱ ${tempo}' · 📊 ${placarAlerta}`; // 26/11 (v96): odd pré-jogo dos times
   const sep     = '\n─────────────────';
   const editavel = statusLinha
     ? `\n${statusLinha}`
@@ -2469,6 +2559,7 @@ function montarCorpoAlerta(info, estado, placarAtual, tempoDisplay, stratKey, jo
   }
   const linhasOdds = montarLinhasOdds(stratKey, is1T, golsCasa, golsFora, htTotal, estado.overs);
   partes.push(...linhasOdds);
+  if (stratKey === 'gol_no_final') partes.push(`📐 Gol no Final (alerta do min 46 ao 60): Over limite (+1 gol) só com odd ≥ ${fmtMin(REGRAS_ENTRADA.gol_no_final.oddJusta)}`); // 26/11 (v96)
 
   // 17/11 — linhas 'Estudo' removidas: a 📐 Mínimas cobre as linhas por minuto/placar/favorito
   partes.push(`📊 Placar atual: ${placarAtual} · ${tempoDisplay}'`);
@@ -2520,7 +2611,15 @@ function determinarEntradaOver05Isolado(jogo, placarBase, tempoNum) {
 
 const LADO_MESMA_REGRA_FAVORITO = ['lay_away_manu', 'lay_manu4', 'back_gonza_xg', 'lay_gol_mand', 'lay_gol_visit'];
 
-function determinarEntradaSugerida(jogo, estrategias) {
+function determinarEntradaSugerida(jogo, estrategiasTodas) {
+  // 26/11 (v96): se o último disparo do card é o Combo Forte, a entrada é a dele; senão vale a regra das estratégias
+  const ultimo = estrategiasTodas[estrategiasTodas.length - 1];
+  if (ultimo && ultimo.stratKey === 'combo_forte' && ultimo.entradaCombo) return { ...ultimo.entradaCombo };
+  const estrategias = estrategiasTodas.filter(e => e.stratKey !== 'combo_forte');
+  if (!estrategias.length) {
+    const cf = estrategiasTodas.find(e => e.entradaCombo);
+    return cf ? { ...cf.entradaCombo } : null;
+  }
   const keys = estrategias.map(e => e.stratKey);
   const temFavorito = keys.includes('favorito_ht_gonza');
   const temOver = keys.includes('over05');
@@ -2569,6 +2668,20 @@ function checarGreenConsolidado(jogo, estado, entradaSugerida) {
   const gols = golsDoEstado(estado);
   const [baseCasa, baseFora] = (entradaSugerida.placarBase || '0x0').split('x').map(Number);
 
+  if (entradaSugerida.tipo === 'over_ht') { // 26/11 (v96): Combo HT — gol até o intervalo
+    const totalBase = baseCasa + baseFora;
+    let atual = golsCasa + golsFora;
+    if (estado.passouHT && estado.htPlacar) {
+      const [hc, hf] = estado.htPlacar.split('x').map(Number);
+      if (!isNaN(hc) && !isNaN(hf)) atual = hc + hf;
+    }
+    if (atual > totalBase) {
+      const golQueDecide = gols[totalBase];
+      return { green: true, minutoGreen: golQueDecide ? golQueDecide.minuto : null };
+    }
+    return { green: false };
+  }
+
   if (['over_limite', 'duas_opcoes_1T', 'over_ht_recuperacao'].includes(entradaSugerida.tipo)) {
     const totalBase = baseCasa + baseFora;
     if ((golsCasa + golsFora) > totalBase) {
@@ -2605,25 +2718,45 @@ function montarLinhaEntradaSugerida(info) {
   return linha;
 }
 
+// ── 26/11 (v96) — Combo Forte entra na lista "Alertas ativos" do card único do jogo ──
+// Combo Forte sempre na 1ª linha; cada linha mostra o minuto e o placar do disparo (e ✅/❌ no fim do jogo).
+function linhasAlertasAtivos(msgCons, rotuloG1, emojiPorStrat) {
+  const ordem = [...msgCons.estrategias].sort((a, b) => (b.stratKey === 'combo_forte') - (a.stratKey === 'combo_forte'));
+  const linhas = [];
+  for (const e of ordem) {
+    const display = e.rotulo || STRAT_DISPLAY[e.stratKey] || e.stratKey;
+    const statusTxt = (rotuloG1 && rotuloG1[e.grupo1Status]) || '';
+    const emo = emojiPorStrat ? emojiPorStrat(e) : '';
+    linhas.push(`  ${emo ? emo + ' ' : ''}${display} (${e.tempoNum}' · ${e.placarAlerta})${statusTxt}`);
+    if (e.detalhe) linhas.push(`      ↳ ${e.detalhe}`);
+  }
+  return linhas.join('\n');
+}
+
+function resultadoEntradaCombo(entrada, golsCasa, golsFora, htH, htA) {
+  if (!entrada) return null;
+  const [bc, bf] = String(entrada.placarBase || '0x0').split('x').map(Number);
+  const base = (bc || 0) + (bf || 0);
+  const total = entrada.tipo === 'over_ht' ? (htH + htA) : (golsCasa + golsFora);
+  return total > base ? 'green' : 'red';
+}
+
 function montarMsgConsolidada(jogo, estado, msgCons, placarAtual, tempoDisplay) {
   const ROTULO_GRUPO1 = {
     atencao: ' — ⚠️ atenção (contra na frente)',
     reacao: ' — 🔄 reação confirmada',
     red: ' — ❌ sem reação',
   };
-  const linhasEstrategias = msgCons.estrategias.map(e => {
-    const display = STRAT_DISPLAY[e.stratKey] || e.stratKey;
-    const statusTxt = ROTULO_GRUPO1[e.grupo1Status] || '';
-    return `  ${display} (${e.tempoNum}' · ${e.placarAlerta})${statusTxt}`;
-  }).join('\n');
+  const linhasEstrategias = linhasAlertasAtivos(msgCons, ROTULO_GRUPO1, null);
 
-  const fixo = `⚽ <b>${jogo.mandante} x ${jogo.visitante}</b>\n⏱ Alertas ativos:\n${linhasEstrategias}`;
+  const fixo = `⚽ <b>${nomesComOdd(jogo)}</b>\n⏱ Alertas ativos:\n${linhasEstrategias}`;
   const sep = '\n─────────────────';
 
   const partes = [...montarLinhasIndicadores(msgCons)];
   if (msgCons.avisoSaida) partes.push(msgCons.avisoSaida);
   const linhaEntrada = montarLinhaEntradaSugerida(msgCons);
   if (linhaEntrada) partes.push(linhaEntrada);
+  if (msgCons.comboMinimaTxt) partes.push(msgCons.comboMinimaTxt); // 26/11 (v96): mínima do Combo do 41'
 
   if (msgCons.estrategias.length) {
     const golsCasa = parseInt(jogo.gols_casa) || 0;
@@ -2647,9 +2780,16 @@ function montarMsgConsolidada(jogo, estado, msgCons, placarAtual, tempoDisplay) 
 
 async function dispararOuAtualizarConsolidado(jogo, estado, stratKey, tempoNum, placarAlerta, opcoes = {}) {
   estado.msgConsolidada = estado.msgConsolidada || null;
-  const cons = estado.msgConsolidada;
+  let cons = estado.msgConsolidada;
 
-  if (cons && cons.travado) return false;
+  // 26/11 (v96): card fechado (GREEN) ou placar mudou desde o último disparo → arquiva e abre um card novo
+  const placarAgora = `${parseInt(jogo.gols_casa)||0}x${parseInt(jogo.gols_fora)||0}`;
+  if (cons && (cons.travado || (cons.ultimoPlacar && cons.ultimoPlacar !== placarAgora))) {
+    estado.msgConsolidadasAnt = estado.msgConsolidadasAnt || [];
+    estado.msgConsolidadasAnt.push(cons);
+    estado.msgConsolidada = null;
+    cons = null;
+  }
 
   const tempoDisplay = jogo.tempo === 'Intervalo' ? 'HT' : tempoNum;
   const placarAtual = `${parseInt(jogo.gols_casa)||0}x${parseInt(jogo.gols_fora)||0}`;
@@ -2658,7 +2798,8 @@ async function dispararOuAtualizarConsolidado(jogo, estado, stratKey, tempoNum, 
   if (!cons) {
     estado.msgConsolidada = {
       ids: null,
-      estrategias: [{ stratKey, tempoNum, placarAlerta }],
+      estrategias: [{ stratKey, tempoNum, placarAlerta, entradaCombo: opcoes.comboEntrada || null, rotulo: opcoes.rotulo || null, detalhe: opcoes.detalhe || null }],
+      ultimoPlacar: placarAgora,
       indicadores: novoRegistroIndicadores(),
       avisoSaida: null,
       semEfAtivoPeriodo: {},
@@ -2666,10 +2807,12 @@ async function dispararOuAtualizarConsolidado(jogo, estado, stratKey, tempoNum, 
     };
   } else {
     if (!cons.estrategias.some(e => e.stratKey === stratKey)) {
-      cons.estrategias.push({ stratKey, tempoNum, placarAlerta });
+      cons.estrategias.push({ stratKey, tempoNum, placarAlerta, entradaCombo: opcoes.comboEntrada || null, rotulo: opcoes.rotulo || null, detalhe: opcoes.detalhe || null });
     }
+    cons.ultimoPlacar = placarAgora;
   }
   const msgCons = estado.msgConsolidada;
+  if (opcoes.comboMinimaTxt !== undefined) msgCons.comboMinimaTxt = opcoes.comboMinimaTxt;
   msgCons.__tempoAtualParaSemEf = tempoNum;
   msgCons.__jogoParaRegistro = jogo;
   if (opcoes.tipoIndicador) {
@@ -2699,8 +2842,8 @@ async function dispararOuAtualizarConsolidado(jogo, estado, stratKey, tempoNum, 
   return true;
 }
 
-async function rerenderizarConsolidado(jogo, estado) {
-  const msgCons = estado.msgConsolidada;
+async function rerenderizarConsolidado(jogo, estado, msgConsParam) {
+  const msgCons = msgConsParam || estado.msgConsolidada;
   if (!msgCons || !msgCons.ids) return;
   if (msgCons.travado) return;
 
@@ -2777,6 +2920,9 @@ async function atualizarPlacarNasMensagens(jogo, estado, placarAtual, hoje) {
   if (estado.msgConsolidada?.ids?.length && !estado.msgConsolidada.travado) {
     await rerenderizarConsolidado(jogo, estado);
   }
+  for (const antigo of (estado.msgConsolidadasAnt || [])) { // 26/11 (v96): cards antigos (placar anterior) seguem editando até o GREEN
+    if (antigo?.ids?.length && !antigo.travado) await rerenderizarConsolidado(jogo, estado, antigo);
+  }
 }
 
 const LADO_STRATS_PROPRIOS = [
@@ -2789,6 +2935,16 @@ const LADO_STRATS_PROPRIOS = [
 const LADO_STRATS_LIMITE_MIN20 = [
   'lay_0x1_ia', 'lay_1x0_ia', 'lay_gol_visit', 'lay_gol_mand',
 ];
+
+// ── 26/11 (v96) — REDUÇÃO DE ALERTAS (estudo de 26/11: alertas do Telegram x gols depois do alerta) ──
+// • Todo alerta de estratégia (bot e com nome) só dispara pela 1ª vez até o min 25 (o que já disparou segue atualizando).
+// • Saem do Telegram: Ambas Marcam, Ambas Marcam xG, Felipe Over 1.5, Lay Goleada Mandante/Visitante e Over 1.5 do bot.
+//   (continuam valendo como estratégia pré-jogo, nas listas do observador e nos combos)
+// • Exceções ao corte de 25': Gol no Final (min 46–60), Combo Forte do 41' (favorito até 1,60) e o novo alerta de Over 2,5.
+const ALERTA_CORTE_MIN = 25;
+const STRATS_SEM_ALERTA_TG = ['ambas_marcam', 'ambas_marcam_xg', 'am_xg', 'felipe_over15', 'lay_gol_visit', 'lay_gol_mand', 'over15_ia'];
+const REFORCO_CASO_B_ATIVO = false;      // Reforço Caso B + chutes removido dos alertas
+const COMBO41_FAV_MAX = 1.6;             // Combo Forte do 41': só com favorito até 1,60
 
 const GOLS_STRATS_PROPRIOS = [
   'over05', 'over15_ia', 'ambas_marcam', 'ambas_marcam_xg',
@@ -2980,7 +3136,7 @@ async function processarIndicadoresProprios(jogo, estado, jogoId, hoje) {
     const jaDisparou = estado.stratsDisparadas[stratKey];
 
     if (!jaDisparou) {
-      if (limitadaMin20 && tempoNum > 20) continue;
+      if (STRATS_SEM_ALERTA_TG.includes(stratKey) || tempoNum > ALERTA_CORTE_MIN) continue; // 26/11 (v96): corte de 25' + estratégias fora do Telegram
 
       const pg = checaPressaoGonza(jogo, estado, ladoAlvo, tempoNum);
       const ja = checaJogoAberto(jogo, tempoNum);
@@ -3036,6 +3192,8 @@ async function processarIndicadoresProprios(jogo, estado, jogoId, hoje) {
 
   for (const stratKey of GOLS_STRATS_PROPRIOS) {
     if (!pendJogo.some(p => p.strat === stratKey)) continue;
+    if (STRATS_SEM_ALERTA_TG.includes(stratKey)) continue; // 26/11 (v96)
+    if (stratKey !== 'gol_no_final' && !estado.stratsDisparadas[stratKey] && tempoNum > ALERTA_CORTE_MIN) continue; // 26/11 (v96): corte de 25'
     if (!periodoValidoParaGols(stratKey, is1T, is2T, tempoNum)) continue;
     if (!placarValidoParaGols(stratKey, golsCasa, golsFora)) continue;
     if (stratKey === 'felipe_over15' &&
@@ -3223,6 +3381,30 @@ async function processarAlertasLive(jogo, estado, jogoId, hoje) {
     }
   }
 }
+// 26/11 (v96) — Over 2,5 (fechamento < 1,49): fecha no fim do jogo com GREEN (3+ gols) ou RED, editando as mensagens
+async function fecharOver25Fech(jogo, estado) {
+  const of = estado && estado.over25Fech;
+  if (!of || of.fechado) return;
+  of.fechado = true;
+  let gc = parseInt(jogo.gols_casa) || 0, gf = parseInt(jogo.gols_fora) || 0;
+  if (estado.placarTempoNormal) {
+    const [pc, pf] = estado.placarTempoNormal.split('x').map(Number);
+    if (!isNaN(pc) && !isNaN(pf)) { gc = pc; gf = pf; }
+  }
+  const total = gc + gf;
+  const emoji = total >= 3 ? '✅ GREEN' : '❌ RED';
+  const htTxt = estado.htPlacar || '-';
+  const linhaFim = `\n${emoji} · Over 2,5 · HT: ${htTxt} · FT: ${gc}x${gf}`;
+  const links = linksExchanges(jogo.urls_exchanges || {});
+  const semLinks = (t) => String(t || '').replace(links, '');
+  if (of.msgIds && of.textoInicio) await editTelegram(of.msgIds, semLinks(of.textoInicio) + linhaFim + links).catch(() => {});
+  for (const min of Object.keys(of.avisoIds || {})) {
+    const t = of.avisoTextos && of.avisoTextos[min];
+    if (t) await editTelegram(of.avisoIds[min], semLinks(t) + linhaFim + links).catch(() => {});
+  }
+  console.log(`[over 2,5 fechamento] ${jogo.mandante} x ${jogo.visitante} → ${emoji} (${gc}x${gf})`);
+}
+
 async function processarFimDeJogo(jogoId, estado, hoje) {
   console.log(`[FIM] ${jogoId}`);
   const jogo = estado.jogo;
@@ -3236,6 +3418,9 @@ async function processarFimDeJogo(jogoId, estado, hoje) {
   await confirmarClaudinhoNoFim(jogo, estado).catch((e) =>
     console.error(`[claudinho fim] Erro em ${jogoId}:`, e.message)
   );
+  await fecharOver25Fech(jogo, estado).catch((e) =>
+    console.error(`[over25 fim] Erro em ${jogoId}:`, e.message)
+  ); // 26/11 (v96)
 
   const jaResolvidoAntes = pendentes.some(p =>
     p.data === hoje &&
@@ -3318,24 +3503,26 @@ async function processarFimDeJogo(jogoId, estado, hoje) {
     partes.push(`${emoji} · HT: ${htTexto} · FT: ${placarFT}`);
     const corpo = partes.join('\n');
 
-    const textoFinal = `${display}\n⚽ <b>${jogo.mandante} x ${jogo.visitante}</b>\n⏱ ${info.tempoAlerta}' · 📊 ${info.placarAlerta}\n─────────────────\n${corpo}${links}`;
+    const textoFinal = `${display}\n⚽ <b>${nomesComOdd(jogo)}</b>\n⏱ ${info.tempoAlerta}' · 📊 ${info.placarAlerta}\n─────────────────\n${corpo}${links}`;
     await editTelegram(info.ids, textoFinal);
   }
 
-  if (estado.msgConsolidada?.ids?.length) {
-    const msgCons = estado.msgConsolidada;
+  const todosCards = [...(estado.msgConsolidadasAnt || []), estado.msgConsolidada].filter(c => c?.ids?.length);
+  for (const msgCons of todosCards) { // 26/11 (v96): cada card do jogo fecha com o seu GREEN/RED
 
-    const linhasEstrategias = msgCons.estrategias.map(e => {
+    const linhasEstrategias = linhasAlertasAtivos(msgCons, null, (e) => {
+      if (e.stratKey === 'combo_forte' && e.entradaCombo) {
+        const rc = resultadoEntradaCombo(e.entradaCombo, golsCasa, golsFora, htH, htA);
+        return rc === 'green' ? '✅' : rc === 'red' ? '❌' : '⚪';
+      }
       const stratBase = e.stratKey.replace(/_live$/, '');
       const pLive = pendJogo.find(p => {
         const ps = p.strat.replace(/_live$/, '');
         return ps === stratBase || ps === e.stratKey;
       });
       const res = pLive?.result || calcularResultado(stratBase, golsCasa, golsFora, htH, htA);
-      const emoji = res === 'green' ? '✅' : res === 'red' ? '❌' : '⚪';
-      const display = STRAT_DISPLAY[e.stratKey] || e.stratKey;
-      return `  ${emoji} ${display} (${e.tempoNum}' · ${e.placarAlerta})`;
-    }).join('\n');
+      return res === 'green' ? '✅' : res === 'red' ? '❌' : '⚪';
+    });
 
     if (!msgCons.travado) {
       const gr = checarGreenConsolidado(jogo, estado, msgCons.entradaSugerida);
@@ -3358,17 +3545,18 @@ async function processarFimDeJogo(jogoId, estado, hoje) {
       }
       partes.push(linhaEntrada);
     }
+    if (msgCons.comboMinimaTxt) partes.push(msgCons.comboMinimaTxt);
     { const cb = blocoConfiabilidadeMsg(estado); if (cb) partes.push(cb); } // 16/11
     const htTexto = estado.htPlacar || '-';
     partes.push(`📊 HT: ${htTexto} · FT: ${placarFT}`);
     const corpo = partes.join('\n');
 
-    const textoFinal = `⚽ <b>${jogo.mandante} x ${jogo.visitante}</b>\n⏱ Alertas ativos:\n${linhasEstrategias}\n─────────────────\n${corpo}${links}`;
+    const textoFinal = `⚽ <b>${nomesComOdd(jogo)}</b>\n⏱ Alertas ativos:\n${linhasEstrategias}\n─────────────────\n${corpo}${links}`;
     await editTelegram(msgCons.ids, textoFinal);
   }
 
-  if (Object.keys(estado.msgIds || {}).length > 0 || estado.msgConsolidada?.ids?.length) {
-    await sendTelegram(`🏁 <b>FIM DE JOGO</b>\n⚽ ${jogo.mandante} x ${jogo.visitante}\n📊 FT: ${placarFT}`);
+  if (Object.keys(estado.msgIds || {}).length > 0 || estado.msgConsolidada?.ids?.length || (estado.msgConsolidadasAnt || []).some(c => c?.ids?.length)) {
+    await sendTelegram(`🏁 <b>FIM DE JOGO</b>\n⚽ ${jogo.mandante} x ${jogo.visitante}\n📊 FT: ${placarFT}`); // formato mantido
   }
 }
 
@@ -4252,7 +4440,7 @@ function montaCardObs(item, hoje) {
 
   // 3 Indicadores com favorito acima de 1,6 que NÃO mandou alerta: só informação
   let tagHTML = '';
-  if (ti && ti.terceiroMin != null && !ti.alerta && !ti.faEstr) {
+  if (ti && ti.terceiroMin != null && !ti.alerta && !ti.faEstr && !ti.foraDoCorte) {
     const grey = (txt) => `<p class="obs-linha" style="font-size:12px;color:#9a9a96;">${txt}</p>`;
     if (ti.sobe) {
       const a = ti.oddsAlto || {}, m = ti.mercadosAlto || {};
@@ -5199,7 +5387,7 @@ app.get('/buscar-agora', async (req, res) => {
 });
 
 app.listen(PORT, async () => {
-  console.log(`FUTATS Server v94 na porta ${PORT}`);
+  console.log(`FUTATS Server v96 na porta ${PORT}`);
 
   await buscarPreJogo();
 
@@ -5214,28 +5402,13 @@ app.listen(PORT, async () => {
   agendarHoraBRT(0,  0, enviarResumoECard);
 
   await sendTelegram(
-    '🚀 <b>FUTATS Server v95 iniciado!</b>\n' +
-    '🆕 🔍 Observador reformulado (só página): 7 filtros ao vivo (3 indicadores c/ estratégia · fav < 1,60 · fav > 1,60 · Combo forte · Claudinho · Estratégias do Bot · Estratégias com nome) · listas pré-jogo (Favoritos, Over 2,5 < 1,49, BTTS, Múltiplas) · cartão com o minuto de cada alerta e odds mercado x calculadora no rodapé · sem régua\n' +
-    '🆕 🔍 Observador novo (só página, nada muda nos alertas): alertas do Telegram sobem no topo com o minuto e a régua do minuto do alerta · filtros "pelo menos um" · indicadores por tempo · estatísticas por tempo escondidas até abrir · atualiza a cada 30s sem perder filtros\n' +
-    '🆕 👾 Alerta BACK FAVORITO CLAUDINHO (validação): aos 20\' em 0x0, favorito com odd acima de 1,30 e 5+ chutes a mais que o adversário até o min 20 → odds justas/mínimas de Favorito vence, Dupla chance, Over 0,5, Over 1,5 e Over 2,5, com resultado automático no fim do jogo\n' +
-    '🆕 🔥 3 Indicadores com favorito ACIMA de 1,6 + Ambas Marcam xG ou Felipe Over 1,5 (estratégias pré-jogo): agora alerta no Telegram com a odd justa e a MÍNIMA do minuto do alerta — 0x0 → Over 1,5 (jogo todo); com 1 gol → Over 1,5 (+1 gol) e Over 2,5 (+2 gols). Sem Over HT. Tem GREEN/RED automático (validação, amostra pequena). Seleção IA não entra\n' +
-    '🆕 ⭐ Alerta TIME FORTE: quando um superfavorito (odd até 1,30) da lista (Man City, Real Madrid, Always Ready, Al-Nassr, Dinamo, Levadia, Shakhtar, PSV, Bodø/Glimt, Al-Hilal; Over 1,5 HT só nos 5 primeiros) tem o 1º indicador em 0x0 até o min 15, manda o mapa do time e as odds mínimas de Over HT / Over 1,5 HT\n' +
-    '🆕 📊 Nova linha "Estudo" nos alertas: odd justa e mínima pelo minuto do alerta — favorito atrás por 1 (virada, Over 2,5 e Over 3,5 até o min 35) nas estratégias de virada, mercado do minuto nos 3 Indicadores depois do min 15 e a regra de entrada do Felipe/Ambas Marcam. O mercado principal (Over limite) segue igual\n' +
-    '🆕 🟠 Felipe Over 1.5 só alerta no 1T: 0x0 até o min 45 (Over 1,5, entrar com odd acima de 1,50) ou com 1 gol até o min 35 (Over limite). Fora disso não alerta\n' +
-    '🆕 🎯 Ambas Marcam / Ambas Marcam xG só alertam com 1 gol no placar, no 1T entre os min 10 e 30, e com pressão do time que falta marcar (raio ou chute no gol nos últimos 10 min). Nos outros casos não alertam mais (estudo: 0x0 bate só 47%, com 1 gol ~71-74%)\n' +
-    '🆕 🎯 Confiabilidade pré-live (Favorito + Gols, Alta em destaque) agora em Combo Forte/HT, 3 Indicadores e Reforço Caso B · sem a linha de Lay em nenhum alerta\n' +
-    '🆕 🔥 Tendência de gols (calculadora × H2H) nos alertas de entrada — com moldura 🟨 quando a tendência é a favor e ⚠️ quando é contra\n' +
-    '🔧 Tendência que vinha vazia do prelive agora é buscada de novo\n' +
-    '🆕 📐 Até o min 15 (0x0) a régua também traz a mínima do Over 0,5 HT, por faixa do favorito\n' +
-    '🧹 Removidas as mínimas/justas antigas do Limite (só a X, Estudo, odd justa pré-live FT) e o ✓ verde do observador — a 📐 é a regra de entrada\n' +
-    '🆕 📐 Todo alerta e card do observador com 0x0 ou 1 gol agora traz as ODDS MÍNIMAS por linha asiática (+1 e +2 gols, coluna "Mais" da corretora) pelo minuto, placar e faixa do favorito; no 0x0 ajusta pela média dos times (calc). Some com 2+ gols ou depois do min 75\n' +
-    '🆕 🧮 Página Momentum Status: a barra da calculadora mostra a odd real de mercado pré-jogo (→) e fica verde ✓ quando tem valor (só página, nada no Telegram)\n' +
-    '🔄 🔥 3 Indicadores: continua valendo o 1T todo (Gol Limite, favorito ≤1,6), agora também com 1 gol no placar (3 indicadores contados só depois do gol). Se o 3º disparo for até o min 35, o alerta traz também a entrada de +2 gols (0x0 = Over 1,5 · 1 gol = Over 2,5), entrada mínima 1,50\n' +
-    '🔧 Indicação de valor corrigida — agora "✓ valor" quando a odd do indicador é IGUAL ou MAIOR que a da calculadora\n' +
-    '🆕 💪 Reforço Caso B + filtro de chutes — no HT, se o 1T teve 14+ chutes / 3+ no gol, manda um 2º alerta (Combo HT/Forte não mudam)\n' +
-    '🆕 📐 Padrão Min10 — jogo 0x0 aos 10 min com odds/momentum/cantos/chutes do estudo de 15/10 (gol no jogo 1,05 · +2 gols 1,26), só no observador\n' +
-    '🆕 🚩 Tendência de escanteios — raio + 2 cantos do favorito até o min10, só no observador\n' +
-    '(demais mudanças mantidas do server_77)'
+    '🚀 <b>FUTATS Server v96 iniciado!</b>\n' +
+    '🆕 ✂️ Menos alertas: toda estratégia (bot e com nome) só alerta até o min 25 · saem do Telegram: Ambas Marcam, Ambas Marcam xG, Felipe Over 1.5, Lay Goleada Mandante/Visitante, Over 1.5 do bot, Reforço Caso B e 3 Indicadores + estratégia (fav acima de 1,6)\n' +
+    '🆕 ⭐ Combo Forte do 41\': só com favorito até 1,60, com a odd mínima na mensagem · Combo HT (até o min 10) igual · 3 Indicadores só se o 3º disparo for até o min 25\n' +
+    '🆕 🤖 Gol no Final: alerta só do min 46 ao 60, com a mínima 1,36 na mensagem\n' +
+    '🆕 📈 Novo alerta: jogo que começa com Over 2,5 de fechamento abaixo de 1,49 — acompanha ao vivo e avisa aos 10\' (mín 1,56) e aos 20\' (mín 1,74) se segue 0x0\n' +
+    '🆕 🧩 Card único por jogo: Combo Forte vira a 1ª linha de "Alertas ativos" (editado até o fim, com GREEN/RED) · odd pré-jogo dos times ao lado do nome · placar mudou = card novo · Over 2,5 fecha com GREEN/RED\n' +
+    '(observador, Claudinho, Time Forte, Tendência de escanteios e demais regras mantidos do server_95)'
   );
 
   await enviarCardMatinal();
