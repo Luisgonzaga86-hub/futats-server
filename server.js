@@ -774,6 +774,7 @@ async function processarTrocacaoTempestade(jogo, estado, jogoId, hoje) {
 
     if (registro.oficial) {
       registro.noCard = true; // 26/11 (v96): o Combo agora é uma linha do card do jogo (sem mensagem/green-red separados)
+      estado.comboNoCard = true; // v97: observador continua registrando o Combo como antes
       await aguardarConfiabilidade(jogoId, estado, jogo); // 16/11
       await dispararOuAtualizarConsolidado(jogo, estado, 'combo_forte', tempoNum, placarAtual, {
         comboEntrada: { tipo: 'over_ht', texto: mercadoLabel, placarBase: placarAtual },
@@ -856,6 +857,7 @@ async function processarTrocacaoTempestade(jogo, estado, jogoId, hoje) {
 
     if (registro.oficial) {
       registro.noCard = true; // 26/11 (v96)
+      estado.comboNoCard = true; // v97
       await aguardarConfiabilidade(jogoId, estado, jogo); // 16/11
       await dispararOuAtualizarConsolidado(jogo, estado, 'combo_forte', tempoNum, placarAtual, {
         comboEntrada: { tipo: 'over_limite', texto: 'Over limite (+1 gol)', placarBase: placarAtual },
@@ -4144,7 +4146,7 @@ function atualizarAlertasObs(jogo, estado) {
 
   // Combo Forte / Combo HT / Trocação / Tempestade
   const ni = estado.novoIndicador;
-  if (ni && ni.jaAlertado && ni.mercadoTexto && estado.validacaoMsgIds && estado.validacaoMsgIds.length) {
+  if (ni && ni.jaAlertado && ni.mercadoTexto && ((estado.validacaoMsgIds && estado.validacaoMsgIds.length) || estado.comboNoCard)) {
     const casoB = ni.caso === 'B_janela_41_45';
     addAlertaObs(estado, {
       key: 'ni_' + ni.tipo,
@@ -4219,7 +4221,7 @@ function atualizarAlertasObs(jogo, estado) {
   const vistos = new Set();
   if (cons && cons.ids && cons.ids.length) {
     const linhasInd = montarLinhasIndicadores(cons);
-    cons.estrategias.forEach((e, i) => {
+    cons.estrategias.filter(e => e.stratKey !== 'combo_forte').forEach((e, i) => { // v97: o combo já entra pelo bloco ni_ acima
       vistos.add(e.stratKey);
       const st = [];
       if (cons.entradaGreen) st.push('✅ GREEN confirmado' + (cons.entradaMinutoGreen ? ` — gol aos ${cons.entradaMinutoGreen}'` : ''));
@@ -5387,7 +5389,7 @@ app.get('/buscar-agora', async (req, res) => {
 });
 
 app.listen(PORT, async () => {
-  console.log(`FUTATS Server v96 na porta ${PORT}`);
+  console.log(`FUTATS Server v97 na porta ${PORT}`);
 
   await buscarPreJogo();
 
@@ -5402,7 +5404,8 @@ app.listen(PORT, async () => {
   agendarHoraBRT(0,  0, enviarResumoECard);
 
   await sendTelegram(
-    '🚀 <b>FUTATS Server v96 iniciado!</b>\n' +
+    '🚀 <b>FUTATS Server v97 iniciado!</b>\n' +
+    '🔧 v97: corrige o observador (o filtro Combo forte voltou a pegar os combos que entram no card). Resto igual à v96.\n' +
     '🆕 ✂️ Menos alertas: toda estratégia (bot e com nome) só alerta até o min 25 · saem do Telegram: Ambas Marcam, Ambas Marcam xG, Felipe Over 1.5, Lay Goleada Mandante/Visitante, Over 1.5 do bot, Reforço Caso B e 3 Indicadores + estratégia (fav acima de 1,6)\n' +
     '🆕 ⭐ Combo Forte do 41\': só com favorito até 1,60, com a odd mínima na mensagem · Combo HT (até o min 10) igual · 3 Indicadores só se o 3º disparo for até o min 25\n' +
     '🆕 🤖 Gol no Final: alerta só do min 46 ao 60, com a mínima 1,36 na mensagem\n' +
