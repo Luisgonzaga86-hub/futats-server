@@ -2447,6 +2447,8 @@ async function monitorarLive() {
       catch (e) { console.error(`[claudinho] Erro em ${jogoId}:`, e.message); }
       try { await processarOver25Fechamento(jogo, estado, jogoId, hoje); }
       catch (e) { console.error(`[over 2,5 fechamento] Erro em ${jogoId}:`, e.message); }
+      try { await processarValidacaoAzarao(jogo, estado, jogoId); }
+      catch (e) { console.error(`[validação azarão] Erro em ${jogoId}:`, e.message); }
       try { processarPadraoMin10(jogo, estado, jogoId); }
       catch (e) { console.error(`[padrão min10] Erro em ${jogoId}:`, e.message); }
       try { atualizarAlertasObs(jogo, estado); }
@@ -3384,6 +3386,103 @@ async function processarAlertasLive(jogo, estado, jogoId, hoje) {
   }
 }
 // 26/11 (v96) — Over 2,5 (fechamento < 1,49): fecha no fim do jogo com GREEN (3+ gols) ou RED, editando as mensagens
+
+// ── 26/11 (v98) — 🧪 VALIDAÇÃO: AZARÃO COM INDICADOR AOS 20' (só grupo de validação) ─────────
+// Base: 13.727 jogos com favorito acima de 2 → 2.400 com indicador do azarão até o min 20 e NENHUM do favorito.
+// Só alerta se aos 20' o jogo está 0x0 ou com o azarão na frente (favorito na frente = não manda).
+// Odd real do empate-anula / dupla chance NÃO vem da API: o Luis anota na hora. Não mexe no observador.
+const VAL_AZR_FAV_MIN = 2.0;
+const VAL_AZR_STATS = {
+  zero:  { rot: '0x0 aos 20\'',            n: 1509, az: 33.8, emp: 32.3, fav: 33.9, dc: 1.51, vit: 2.96, dnb: 2.00 },
+  frente:{ rot: 'azarão na frente aos 20\'', n: 442,  az: 64.9, emp: 19.9, fav: 15.2, dc: 1.18, vit: 1.54, dnb: 1.23 },
+};
+const VAL_AZR_LABEL = { jan: '📊 Janela 6min/180', gonza: '🟣 Pressão Gonza', cant: '🌧️🚩 Chuva de Cantos', raio: '⚡ Raio + chute/escanteio' };
+function indicadoresLado(jogo, lado, lim) {
+  const opp = lado === 'casa' ? 'fora' : 'casa';
+  const TS = ['chute_no_gol', 'chute_para_fora', 'chute_bloqueado', 'chute_na_trave'];
+  const evs = (jogo.eventos || []).filter(e => e.minuto <= lim && (e.periodo || '1_tempo') === '1_tempo');
+  const mo = {};
+  (jogo.momentum || []).forEach(m => { if (m.minuto <= lim) mo[m.minuto] = m; });
+  const val = (m, l) => { const x = mo[m]; return x ? ((l === 'casa' ? x.valor_casa : x.valor_fora) || 0) : 0; };
+  const H = {};
+  for (let fim = 6; fim <= lim; fim++) {
+    let ok = true, soma = 0;
+    for (let m = fim - 5; m <= fim; m++) { if (!mo[m]) { ok = false; break; } soma += Math.abs(val(m, lado)); }
+    if (ok && soma / 6 >= 180) { H.jan = fim; break; }
+  }
+  for (let t = 5; t <= lim; t++) {
+    const ms = []; for (let m = t - 4; m <= t; m++) ms.push(m);
+    if (ms.some(m => val(m, opp) !== 0)) continue;
+    const media = ms.reduce((a, m) => a + Math.abs(val(m, lado)), 0) / 5;
+    const ch = evs.filter(e => e.lado === lado && ms.includes(e.minuto) && TS.includes(e.tipo_evento));
+    if ((media >= 136 && ch.length) || media >= 180) { H.gonza = t; break; }
+  }
+  const c = evs.filter(e => e.tipo_evento === 'escanteio' && e.lado === lado).map(e => e.minuto).sort((a, b) => a - b);
+  for (let i = 0; i + 2 < c.length; i++) { if (c[i + 2] - c[i] <= 9) { H.cant = c[i + 2]; break; } }
+  const raios = evs.filter(e => e.tipo_evento === 'raio' && e.lado === lado).sort((a, b) => a.minuto - b.minuto);
+  for (const r of raios) {
+    if (evs.some(e => (e.tipo_evento === 'chute_no_gol' || e.tipo_evento === 'escanteio') && e.lado === lado && Math.abs(e.minuto - r.minuto) <= 3)) { H.raio = r.minuto; break; }
+  }
+  return H;
+}
+async function processarValidacaoAzarao(jogo, estado, jogoId) {
+  if (estado.valAzarao) return;
+  if (estado.passouHT || jogo.tempo === 'Intervalo' || jogo.tempo === 'Encerrado') return;
+  const tempoNum = parseInt(jogo.tempo) || 0;
+  if (tempoNum < 20) return;
+  if (tempoNum > 21) { estado.valAzarao = { descartado: true }; return; }   // só quem o server pegou aos 20'
+  const oc = parseFloat(jogo.odd_inicial_casa || jogo.odd_casa), of_ = parseFloat(jogo.odd_inicial_fora || jogo.odd_fora);
+  if (!isFinite(oc) || !isFinite(of_) || Math.min(oc, of_) <= VAL_AZR_FAV_MIN) { estado.valAzarao = { descartado: true }; return; }
+  const favLado = oc <= of_ ? 'casa' : 'fora', azrLado = favLado === 'casa' ? 'fora' : 'casa';
+  const gols = (jogo.eventos || []).filter(e => e.tipo_evento === 'gol' && e.minuto <= 20);
+  const sf = gols.filter(e => e.lado === favLado).length, sa = gols.filter(e => e.lado === azrLado).length;
+  const st = (sf === 0 && sa === 0) ? 'zero' : (sa > sf ? 'frente' : null);
+  if (!st) { estado.valAzarao = { descartado: true, motivo: 'favorito na frente/empate com gols' }; return; }
+  const Ha = indicadoresLado(jogo, azrLado, 20), Hf = indicadoresLado(jogo, favLado, 20);
+  if (!Object.keys(Ha).length || Object.keys(Hf).length) { estado.valAzarao = { descartado: true, motivo: 'indicadores' }; return; }
+  const S = VAL_AZR_STATS[st];
+  const f2 = (v) => Number(v).toFixed(2).replace('.', ',');
+  const f1 = (v) => Number(v).toFixed(1).replace('.', ',');
+  const dcJ = S.dc, dcM = S.dc * 1.05, vJ = S.vit, vM = S.vit * 1.05, dJ = S.dnb, dM = S.dnb * 1.05;
+  const nomeAzr = azrLado === 'casa' ? jogo.mandante : jogo.visitante;
+  const nomeFav = favLado === 'casa' ? jogo.mandante : jogo.visitante;
+  const gc = parseInt(jogo.gols_casa) || 0, gf = parseInt(jogo.gols_fora) || 0;
+  const lista = Object.entries(Ha).map(([k, m]) => `${VAL_AZR_LABEL[k] || k} (${m}')`).join(' · ');
+  const textoBase = [
+    "🧪 <b>VALIDAÇÃO — AZARÃO COM INDICADOR (20')</b>",
+    `⚽ <b>${nomesComOdd(jogo)}</b>`,
+    `⏱ ${tempoNum}' · 📊 ${gc}x${gf} · favorito: ${nomeFav} · azarão: ${nomeAzr}`,
+    `🔎 Azarão: ${lista}`,
+    '🔎 Favorito: sem indicador até o 20\'',
+    '─────────────────',
+    `📐 Base 33 mil — ${S.rot} (${S.n} jogos): azarão ganha ${f1(S.az)}% · empate ${f1(S.emp)}% · favorito ${f1(S.fav)}%`,
+    `• Empate-anula no azarão: justa ${f2(dJ)} · mínima ${f2(dM)}`,
+    `• Dupla chance do azarão: justa ${f2(dcJ)} · mínima ${f2(dcM)}`,
+    `• Vitória do azarão: justa ${f2(vJ)} · mínima ${f2(vM)}`,
+    '✍️ Anotar a odd real do empate-anula e da dupla chance',
+  ].join('\n');
+  const links = linksExchanges(jogo.urls_exchanges || {});
+  estado.valAzarao = { azrLado, favLado, st, textoBase, links, msgIds: await sendTelegramPessoal(textoBase + links) };
+  console.log(`[validação azarão] ${jogoId} → alerta aos ${tempoNum}' (${st})`);
+}
+async function fecharValidacaoAzarao(jogo, estado) {
+  const v = estado && estado.valAzarao;
+  if (!v || v.descartado || v.fechado || !v.msgIds) return;
+  v.fechado = true;
+  let gc = parseInt(jogo.gols_casa) || 0, gf = parseInt(jogo.gols_fora) || 0;
+  if (estado.placarTempoNormal) {
+    const [pc, pf] = estado.placarTempoNormal.split('x').map(Number);
+    if (!isNaN(pc) && !isNaN(pf)) { gc = pc; gf = pf; }
+  }
+  const gAz = v.azrLado === 'casa' ? gc : gf, gFav = v.azrLado === 'casa' ? gf : gc;
+  const dnb = gAz > gFav ? '✅ GREEN' : gAz === gFav ? '⚪ ANULADA' : '❌ RED';
+  const dc  = gAz >= gFav ? '✅ GREEN' : '❌ RED';
+  const vit = gAz > gFav ? '✅ GREEN' : '❌ RED';
+  const fim = `\n─────────────────\n🏁 FT ${gc}x${gf}\n• Empate-anula: ${dnb}\n• Dupla chance: ${dc}\n• Vitória do azarão: ${vit}`;
+  await editTelegram(v.msgIds, v.textoBase + fim + (v.links || '')).catch(() => {});
+  console.log(`[validação azarão] ${jogo.mandante} x ${jogo.visitante} → ${gc}x${gf} (DNB ${dnb})`);
+}
+
 async function fecharOver25Fech(jogo, estado) {
   const of = estado && estado.over25Fech;
   if (!of || of.fechado) return;
@@ -3423,6 +3522,9 @@ async function processarFimDeJogo(jogoId, estado, hoje) {
   await fecharOver25Fech(jogo, estado).catch((e) =>
     console.error(`[over25 fim] Erro em ${jogoId}:`, e.message)
   ); // 26/11 (v96)
+  await fecharValidacaoAzarao(jogo, estado).catch((e) =>
+    console.error(`[validação azarão fim] Erro em ${jogoId}:`, e.message)
+  ); // 26/11 (v98)
 
   const jaResolvidoAntes = pendentes.some(p =>
     p.data === hoje &&
@@ -5389,7 +5491,7 @@ app.get('/buscar-agora', async (req, res) => {
 });
 
 app.listen(PORT, async () => {
-  console.log(`FUTATS Server v97 na porta ${PORT}`);
+  console.log(`FUTATS Server v98 na porta ${PORT}`);
 
   await buscarPreJogo();
 
@@ -5404,7 +5506,8 @@ app.listen(PORT, async () => {
   agendarHoraBRT(0,  0, enviarResumoECard);
 
   await sendTelegram(
-    '🚀 <b>FUTATS Server v97 iniciado!</b>\n' +
+    '🚀 <b>FUTATS Server v98 iniciado!</b>\n' +
+    '🧪 v98: alerta de VALIDAÇÃO aos 20\' (azarão com indicador, favorito sem, odd do favorito > 2, só 0x0 ou azarão na frente) — só no grupo de validação.\n' +
     '🔧 v97: corrige o observador (o filtro Combo forte voltou a pegar os combos que entram no card). Resto igual à v96.\n' +
     '🆕 ✂️ Menos alertas: toda estratégia (bot e com nome) só alerta até o min 25 · saem do Telegram: Ambas Marcam, Ambas Marcam xG, Felipe Over 1.5, Lay Goleada Mandante/Visitante, Over 1.5 do bot, Reforço Caso B e 3 Indicadores + estratégia (fav acima de 1,6)\n' +
     '🆕 ⭐ Combo Forte do 41\': só com favorito até 1,60, com a odd mínima na mensagem · Combo HT (até o min 10) igual · 3 Indicadores só se o 3º disparo for até o min 25\n' +
