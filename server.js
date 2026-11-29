@@ -4482,7 +4482,7 @@ function estatsHTML(jogo) {
 // ──   rodapé, odds de mercado x justa da calculadora (sem régua).     ──
 // ════════════════════════════════════════════════════════════════
 const OBS_FILTROS_NOVOS = ['tres_fa', 'tres_menor', 'tres_maior', 'combo', 'clau', 'bot', 'nome'];
-const OBS_PRE_LISTAS = ['fav', 'o25', 'btts', 'mult'];
+const OBS_PRE_LISTAS = ['fav', 'o25', 's1', 's3', 's4', 's5', 's6', 'na', 'nb', 'mult'];
 const OBS_STRAT_BOT = ['gol_no_final', 'over05_ht', 'over15_ht', 'over15_ia', 'ambas_marcam', 'lay_0x1_ia', 'lay_1x0_ia', 'lay_gol_visit', 'lay_gol_mand'];
 
 function tagsObs(jogo, estado, hoje) {
@@ -4652,7 +4652,9 @@ function obsLinhasPre() {
       if (jg.tempo === 'Encerrado' || vivo.encerrado) final = true;
       else ao = jg.tempo === 'Intervalo' ? 'Intervalo' : (jg.tempo ? jg.tempo + "'" : '');
     }
+    const nv = (x) => { const t = obsNorm(x); return t.startsWith('alta') ? 'alta' : t.startsWith('media') ? 'media' : t.startsWith('baixa') ? 'baixa' : null; };
     return { j, fav, favLado, c, f, final, ao,
+      cf: nv(j.conf && j.conf.favorito), cg: nv(j.conf && j.conf.gols),
       o25: j.odds && j.odds.o25 ? j.odds.o25 : null, btts: j.odds && j.odds.btts ? j.odds.btts : null };
   });
 }
@@ -4675,10 +4677,53 @@ function obsResultadoPre(tipo, r) {
     if (r.final) return { html: ruim('❌ red' + sufixo), st: 'r' };
     return { html: mut('ao vivo ' + (r.ao || '') + ' ' + plac), st: 'v' };
   }
-  // fav: favorito vence e Over 2,5
   const favGanhando = r.favLado === 'casa' ? r.c > r.f : r.f > r.c;
+  const favNaoPerde = r.favLado === 'casa' ? r.c >= r.f : r.f >= r.c;
+  // 29/11 — grupos dos estudos
+  if (tipo === 'venceO15') {
+    if (r.final) return (favGanhando && tot >= 2) ? { html: ok('✅ green' + sufixo), st: 'g' } : { html: ruim('❌ red' + sufixo), st: 'r' };
+    return { html: mut('ao vivo ' + (r.ao || '') + ' ' + plac + (favGanhando && tot >= 2 ? ' · no caminho' : '')), st: 'v' };
+  }
+  if (tipo === 'dc') {
+    if (r.final) return favNaoPerde ? { html: ok('✅ green' + sufixo), st: 'g' } : { html: ruim('❌ red' + sufixo), st: 'r' };
+    return { html: mut('ao vivo ' + (r.ao || '') + ' ' + plac + (favNaoPerde ? ' · no caminho' : '')), st: 'v' };
+  }
+  if (tipo === 'venceBtts') {
+    const ambas = r.c >= 1 && r.f >= 1;
+    if (r.final) return (favGanhando && ambas) ? { html: ok('✅ green' + sufixo), st: 'g' } : { html: ruim('❌ red' + sufixo), st: 'r' };
+    return { html: mut('ao vivo ' + (r.ao || '') + ' ' + plac + (favGanhando && ambas ? ' · no caminho' : '')), st: 'v' };
+  }
+  // fav: favorito vence e Over 2,5
   if (r.final) return (favGanhando && tot >= 3) ? { html: ok('✅ green' + sufixo), st: 'g' } : { html: ruim('❌ red' + sufixo), st: 'r' };
   return { html: mut('ao vivo ' + (r.ao || '') + ' ' + plac + (favGanhando && tot >= 3 ? ' · no caminho' : '')), st: 'v' };
+}
+
+// 29/11 — grupos dos estudos (mínima = odd justa x 1,05). tipo = como o resultado é conferido.
+const OBS_GRUPOS = {
+  s1: { titulo: 'Fav < 1,30 + Over 2,5 < 1,49', mercado: 'Favorito vence + Over 1,5', tipo: 'venceO15', nome: 'S1',
+        ok: (r) => r.fav != null && r.fav < 1.30 && r.o25 && r.o25.m != null && r.o25.m < 1.49,
+        min: () => '1,35' },
+  s3: { titulo: 'Favorito Média + Gols Média', mercado: 'Dupla chance do favorito', tipo: 'dc', nome: 'S3',
+        ok: (r) => r.fav != null && r.cf === 'media' && r.cg === 'media',
+        min: (r) => (r.fav <= 1.60 ? '1,19' : (r.fav <= 2.00 ? '1,44' : '1,53')) },
+  s4: { titulo: 'Favorito Alta', mercado: 'Favorito vence + Over 1,5', tipo: 'venceO15', nome: 'S4',
+        ok: (r) => r.fav != null && r.cf === 'alta',
+        min: () => '≈ 1,74' },
+  s5: { titulo: 'Favorito Alta + Gols Alta', mercado: 'Favorito vence + Over 2,5', tipo: 'fav', nome: 'S5',
+        ok: (r) => r.fav != null && r.cf === 'alta' && r.cg === 'alta',
+        min: () => '≈ 2,10' },
+  s6: { titulo: 'Over 2,5 e BTTS < 1,49', mercado: 'Over 2,5', tipo: 'over25', nome: 'S6',
+        ok: (r) => r.o25 && r.o25.m != null && r.o25.m < 1.49 && r.btts && r.btts.m != null && r.btts.m < 1.49,
+        min: () => '1,43' },
+  na: { titulo: 'Recorte (Fav Média/Alta + Gols Alta + Over 2,5 < 1,49) · favorito até 1,39', mercado: 'Favorito vence + Over 2,5 (preferência em casa)', tipo: 'fav', nome: 'Novo A',
+        ok: (r) => r.fav != null && r.fav <= 1.39 && obsRecorte(r),
+        min: (r) => (r.fav <= 1.22 ? '≈ 1,52' : (r.fav <= 1.30 ? '≈ 1,72' : '≈ 1,98')) },
+  nb: { titulo: 'Recorte (Fav Média/Alta + Gols Alta + Over 2,5 < 1,49) · favorito 1,40 a 1,80', mercado: 'Favorito vence + ambas marcam (casa ou fora)', tipo: 'venceBtts', nome: 'Novo B',
+        ok: (r) => r.fav != null && r.fav >= 1.40 && r.fav <= 1.80 && obsRecorte(r),
+        min: () => '2,59' },
+};
+function obsRecorte(r) {
+  return (r.cf === 'media' || r.cf === 'alta') && r.cg === 'alta' && r.o25 && r.o25.m != null && r.o25.m < 1.49;
 }
 
 function obsListasPre() {
@@ -4691,7 +4736,9 @@ function obsListasPre() {
     const regra = (m >= 2.00 && ju >= 2.10) ? 'C2' : ((m >= 1.90 && ju >= 1.90) ? 'C1' : null);
     return regra ? Object.assign({}, r, { regra }) : null;
   }).filter(Boolean);
-  return { linhas, o25, fav, btts };
+  const grupos = {};
+  for (const k of Object.keys(OBS_GRUPOS)) grupos[k] = linhas.filter(OBS_GRUPOS[k].ok);
+  return { linhas, o25, fav, btts, grupos };
 }
 
 function obsTabelaPre(titulo, sub, cab, linhasHTML, resumo) {
@@ -4726,6 +4773,23 @@ function obsMontaPre(pre) {
     const sts = [];
     const rows = L.btts.map(r => { const res = obsResultadoPre('btts', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.btts.m)}</td><td>${fmt(r.btts.j)}</td><td>${r.regra === 'C2' ? '<b style="color:#7ee2b8;">C1 e C2</b>' : 'C1'}</td><td>${fmt(r.fav)}</td><td>${res.html}</td></tr>`; }).join('');
     out.push(obsTabelaPre('BTTS pré-jogo', `${L.btts.length} jogo(s) · C1: mercado ≥ 1,90 e justa ≥ 1,90 · C2: mercado ≥ 2,00 e justa ≥ 2,10`, ['Hora', 'Jogo', 'BTTS mercado', 'Justa', 'Regra', 'Favorito', 'Resultado'], rows, obsResumoStatus(sts)));
+  }
+  const dots = (r) => {
+    const c = (n) => n === 'alta' ? '#7ee2b8' : n === 'media' ? '#f0b429' : n === 'baixa' ? '#f08a85' : '#5a5a62';
+    return `<span class="ms-muted ms-small">Fav</span> <span style="color:${c(r.cf)};">●</span> <span class="ms-muted ms-small">Gols</span> <span style="color:${c(r.cg)};">●</span>`;
+  };
+  for (const k of Object.keys(OBS_GRUPOS)) {
+    if (!pre.includes(k)) continue;
+    const G = OBS_GRUPOS[k];
+    const lista = L.grupos[k];
+    const comBtts = (k === 's6' || k === 'nb');
+    const sts = [];
+    const rows = lista.map(r => {
+      const res = obsResultadoPre(G.tipo, r); sts.push(res.st);
+      return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.fav)} <span class="ms-muted ms-small">${r.favLado === 'casa' ? '(casa)' : r.favLado === 'fora' ? '(fora)' : ''}</span></td><td>${dots(r)}</td><td>${fmt(r.o25 ? r.o25.m : null)}</td>${comBtts ? `<td>${fmt(r.btts ? r.btts.m : null)}</td>` : ''}<td><b>${G.min(r)}</b></td><td>${res.html}</td></tr>`;
+    }).join('');
+    const cab = ['Hora', 'Jogo', 'Favorito', 'Conf.', 'O2,5 mercado'].concat(comBtts ? ['BTTS mercado'] : []).concat(['Mínima', 'Resultado']);
+    out.push(obsTabelaPre(`${G.nome} — ${G.titulo}`, `${lista.length} jogo(s) · ${G.mercado}`, cab, rows, obsResumoStatus(sts)));
   }
   if (pre.includes('mult')) out.push(obsMontaMultiplas(L));
   return out.join('');
@@ -4794,7 +4858,8 @@ function montarObservador(sel, pre) {
     (lista.length ? lista.map(it => montaCardObs(it, hoje)).join('') : '<p class="ms-muted" style="margin:16px 0;">Nenhum jogo nesses filtros agora.</p>');
 
   const L = obsListasPre();
-  const preCounts = { fav: L ? L.fav.length : null, o25: L ? L.o25.length : null, btts: L ? L.btts.length : null, mult: parseMultiplas(lerMultiplasDia().texto).length };
+  const preCounts = { fav: L ? L.fav.length : null, o25: L ? L.o25.length : null, mult: parseMultiplas(lerMultiplasDia().texto).length };
+  for (const k of Object.keys(OBS_GRUPOS)) preCounts[k] = L ? L.grupos[k].length : null;
   return {
     counts, preCounts, pre: obsMontaPre(pre), jogos, hora: horaBRT(),
     titulo: `🔍 Observador — ${ativos.length} jogo(s) ao vivo · não manda nada, só pra acompanhar`,
@@ -4830,7 +4895,7 @@ const OBS_JS = `<script>
 (function(){
   var KF='futats_obs_filtros2', KS='futats_obs_estado', KP='futats_obs_pre', KA='futats_obs_ativos';
   var CH=[['tres_fa','3 indicadores com estratégia'],['tres_menor','3 indicadores fav < 1,60'],['tres_maior','3 indicadores fav > 1,60'],['combo','Combo forte'],['clau','Back favorito Claudinho'],['bot','Estratégias do Bot'],['nome','Estratégias com nome']];
-  var PR=[['fav','Favoritos'],['o25','Over 2,5 < 1,49'],['btts','BTTS'],['mult','Múltiplas']];
+  var PR=[['fav','Favoritos'],['o25','Over 2,5 < 1,49'],['s1','Fav < 1,30 + Over 2,5 < 1,49'],['s3','Fav \u{1F7E1} + Gols \u{1F7E1}'],['s4','Fav \u{1F7E2}'],['s5','Fav \u{1F7E2} + Gols \u{1F7E2}'],['s6','Over 2,5 e BTTS < 1,49'],['na','Recorte: fav + Over 2,5'],['nb','Recorte: fav + ambas marcam'],['mult','Múltiplas']];
   function ld(k,d){try{var v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}}
   function sv(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
   var F=ld(KF,{}), ST=ld(KS,{}), P=ld(KP,{}), SA=ld(KA,false), counts={}, pc={};
@@ -5027,7 +5092,7 @@ app.get('/observador/historico', (req, res) => {
 });
 
 app.get('/', (req, res) => res.json({
-  status: 'ok', version: 'server_95',
+  status: 'ok', version: 'server_99',
   pendentes: pendentes.filter(p => p.result === 'pendente').length,
   jogos_live: Object.keys(estadoLive).filter(k => !estadoLive[k].encerrado).length,
   uptime: Math.floor(process.uptime()) + 's'
