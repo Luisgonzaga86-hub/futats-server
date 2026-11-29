@@ -250,7 +250,7 @@ function htmlTendenciaGols(hoje) {
         if (r.golsCasa + r.golsFora >= 3) comGols3++;
         placar = placarFinalTexto(j);
       }
-      return `• <b>${j.hora}</b> ${j.mandante} x ${j.visitante} — calc <b>${fmtMedia(t.mediaCalc)}</b> · H2H <b>${fmtMedia(t.mediaH2H)}</b> <small style="color:#9a9a96;">(${t.nH2H})</small> → ${mercados} &nbsp;|&nbsp; ${placar}`;
+      return `• <b>${j.hora}</b> ${jogoComOdds(j)} — calc <b>${fmtMedia(t.mediaCalc)}</b> · H2H <b>${fmtMedia(t.mediaH2H)}</b> <small style="color:#9a9a96;">(${t.nH2H})</small> → ${mercados} &nbsp;|&nbsp; ${placar}`;
     })
     .join('<br>');
   const resumoDia = encerrados
@@ -295,7 +295,7 @@ function htmlSugestaoMultipla(hoje, senha) {
       const extras = o
         ? ` <small style="color:#9a9a96;">· O2.5 ${fmtOdd(o.over_25_back)} · HT0.5 ${fmtOdd(o.over_05_ht_back)}</small>`
         : '';
-      return `<div style="${estilo}">• <b>${j.hora}</b> — ${j.mandante} x ${j.visitante} ${marca}${extras} ${info}</div>`;
+      return `<div style="${estilo}">• <b>${j.hora}</b> — ${jogoComOdds(j)} ${marca}${extras} ${info}</div>`;
     })
     .join('');
 
@@ -321,6 +321,57 @@ function oddFavorito(j) {
   const of_ = parseFloat(j.odd_fora);
   if (isNaN(oc) || isNaN(of_)) return null;
   return Math.min(oc, of_);
+}
+
+// 29/11 — odds 1X2 de cada time entre parênteses ao lado do nome (sugestão de múltipla e tendência de gols)
+function oddTxt(v) {
+  const n = parseFloat(v);
+  return isNaN(n) ? '-' : n.toFixed(2);
+}
+function jogoComOdds(j) {
+  return `${j.mandante} <small style="color:#9a9a96;">(${oddTxt(j.odd_casa)})</small> x ${j.visitante} <small style="color:#9a9a96;">(${oddTxt(j.odd_fora)})</small>`;
+}
+
+// 29/11 — confiabilidade do jogo (análise paga se houver, senão cálculo local) em 'alta' | 'media' | 'baixa' | null
+function nivelNorm(x) {
+  const t = String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  return t.startsWith('alta') ? 'alta' : t.startsWith('media') ? 'media' : t.startsWith('baixa') ? 'baixa' : null;
+}
+function confDoJogo(j) {
+  const paga = j.analisado ? j.analise_estruturada || {} : null;
+  const loc = j.calculado ? j.calculo || {} : null;
+  return {
+    fav: nivelNorm((paga && paga.favorito) || (loc && loc.favorito && loc.favorito.nivel)),
+    gols: nivelNorm((paga && paga.gols) || (loc && loc.gols && loc.gols.nivel)),
+  };
+}
+
+// 29/11 — grupos dos estudos (mesmos do observador). Mínima = odd justa x 1,05.
+const GRUPOS_PRE = [
+  { k: 's1', label: 'Fav < 1,30 + Over 2,5 < 1,49', mercado: 'Favorito vence + Over 1,5', min: '1,35',
+    ok: (x) => x.fav != null && x.fav < 1.30 && x.o25 != null && x.o25 < 1.49 },
+  { k: 's2', label: 'Over 2,5 < 1,49', mercado: 'Over 2,5', min: '1,43',
+    ok: (x) => x.o25 != null && x.o25 < 1.49 },
+  { k: 's3', label: '\u{1F7E1} Fav + \u{1F7E1} Gols', mercado: 'Dupla chance do favorito', min: '1,19 (fav até 1,60) · 1,44 (1,61–2,00) · 1,53 (acima de 2,00)',
+    ok: (x) => x.fav != null && x.cf === 'media' && x.cg === 'media' },
+  { k: 's4', label: '\u{1F7E2} Fav', mercado: 'Favorito vence + Over 1,5', min: '≈ 1,74',
+    ok: (x) => x.fav != null && x.cf === 'alta' },
+  { k: 's5', label: '\u{1F7E2} Fav + \u{1F7E2} Gols', mercado: 'Favorito vence + Over 2,5', min: '≈ 2,10',
+    ok: (x) => x.fav != null && x.cf === 'alta' && x.cg === 'alta' },
+  { k: 's6', label: 'Over 2,5 e BTTS < 1,49', mercado: 'Over 2,5', min: '1,43',
+    ok: (x) => x.o25 != null && x.o25 < 1.49 && x.btts != null && x.btts < 1.49 },
+  { k: 'na', label: 'Recorte: fav + Over 2,5', mercado: 'Favorito vence + Over 2,5 (preferência em casa) · recorte = Fav Média/Alta + Gols Alta + Over 2,5 < 1,49 · favorito até 1,39', min: '≈ 1,52 (fav até 1,22) · ≈ 1,72 (até 1,30) · ≈ 1,98 (1,31–1,39)',
+    ok: (x) => x.fav != null && x.fav <= 1.39 && x.rec },
+  { k: 'nb', label: 'Recorte: fav + ambas marcam', mercado: 'Favorito vence + ambas marcam (casa ou fora) · recorte = Fav Média/Alta + Gols Alta + Over 2,5 < 1,49 · favorito 1,40 a 1,80', min: '2,59',
+    ok: (x) => x.fav != null && x.fav >= 1.40 && x.fav <= 1.80 && x.rec },
+];
+
+function gruposDoJogo(j, o) {
+  const c = confDoJogo(j);
+  const num = (v) => (v != null && v !== '' && isFinite(Number(v)) ? Number(v) : null);
+  const x = { fav: oddFavorito(j), cf: c.fav, cg: c.gols, o25: o ? num(o.over_25_back) : null, btts: o ? num(o.btts_yes_back) : null };
+  x.rec = (x.cf === 'media' || x.cf === 'alta') && x.cg === 'alta' && x.o25 != null && x.o25 < 1.49;
+  return { grupos: GRUPOS_PRE.filter((g) => g.ok(x)).map((g) => g.k), cf: c.fav || '', cg: c.gols || '' };
 }
 
 // 19/11 — célula "Odd Over HT ao vivo": só jogos com favorito até 1,60.
@@ -350,6 +401,7 @@ app.get('/', checarSenha, (req, res) => {
     .sort((a, b) => a.hora.localeCompare(b.hora));
 
   const mapaOddsPagina = carregarOdds();
+  const contGrupos = {};
   const linhas = jogos
     .map((j) => {
       let status;
@@ -372,11 +424,16 @@ app.get('/', checarSenha, (req, res) => {
            </form>`;
 
       const tend = tendenciaDoJogo(j);
+      const gj = gruposDoJogo(j, oddsDoJogo(mapaOddsPagina, j));
+      gj.grupos.forEach((k) => { contGrupos[k] = (contGrupos[k] || 0) + 1; });
+      const tagsGrupo = gj.grupos.length
+        ? '<br>' + gj.grupos.map((k) => `<span class="gtag">${GRUPOS_PRE.find((g) => g.k === k).label}</span>`).join('')
+        : '';
       return `
-        <tr${tend && tend.status === 'sim' ? ' class="tend"' : ''}>
+        <tr data-g="${gj.grupos.join(' ')}" data-cf="${gj.cf}" data-cg="${gj.cg}"${tend && tend.status === 'sim' ? ' class="tend"' : ''}>
           <td>${j.hora}</td>
           <td>${j.pais} — ${j.campeonato}</td>
-          <td>${j.mandante} x ${j.visitante}</td>
+          <td>${j.mandante} x ${j.visitante}${tagsGrupo}</td>
           <td>${j.odd_casa} / ${j.odd_empate} / ${j.odd_fora}</td>
           <td style="font-size:12px;line-height:1.6;">${htmlCalcH2H(j)}</td>
           <td style="font-size:12px;line-height:1.5;">${htmlOddsMercado(j, oddsDoJogo(mapaOddsPagina, j))}</td>
@@ -405,6 +462,15 @@ app.get('/', checarSenha, (req, res) => {
         .chip.fogo { background: #f0b42920; color: #f0b429; }
         .chip.neutro { background: #2c2c30; color: #9a9a96; }
         .chip.contra { background: #3a1b1b; color: #f85149; }
+        .gtag { display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 5px; background: #2c2c30; color: #c9d1d9; margin: 3px 3px 0 0; }
+        .fbar { background: #151518; border: 1px solid #2c2c30; border-radius: 10px; padding: 12px 16px; margin: 0 0 16px; }
+        .fbar .tit { font-size: 12px; color: #9a9a96; margin: 0 0 6px; }
+        .fbar .linha { margin-bottom: 10px; }
+        .fchip { background: transparent; color: #e4e4e7; border: 1px solid #5a5a62; border-radius: 8px; padding: 5px 11px; margin: 0 6px 6px 0; font-size: 13px; }
+        .fchip.on { background: #0f6e56; border-color: #0f6e56; color: #fff; font-weight: 700; }
+        .fchip.on.conf { background: #3a2f0a; border-color: #f0b429; color: #ffe08a; }
+        .fchip .n { display: inline-block; margin-left: 5px; font-size: 12px; background: #2b2b31; border-radius: 9px; padding: 0 6px; }
+        #infogrupo { font-size: 13px; color: #c9d1d9; line-height: 1.7; }
       </style>
     </head>
     <body>
@@ -416,11 +482,54 @@ app.get('/', checarSenha, (req, res) => {
       <p><a class="atualizar" href="/odds-vista?senha=${req.query.senha}">📝 Ver odds ao vivo do Over HT salvas (e baixar CSV)</a></p>
       ${htmlSugestaoMultipla(hoje, req.query.senha)}
       ${htmlTendenciaGols(hoje)}
-      <table>
+      <div class="fbar" id="fbar">
+        <div class="linha"><div class="tit">Grupos dos estudos · marcando, mostra os jogos de qualquer um dos marcados</div>
+          ${GRUPOS_PRE.map((g) => `<button type="button" class="fchip" data-gf="${g.k}">${g.label}<span class="n">${contGrupos[g.k] || 0}</span></button>`).join('')}</div>
+        <div class="linha"><div class="tit">Confiabilidade · Favorito</div>
+          ${['alta', 'media', 'baixa'].map((n) => `<button type="button" class="fchip conf" data-cf="${n}">${n === 'alta' ? '\u{1F7E2} Alta' : n === 'media' ? '\u{1F7E1} Média' : '\u{1F534} Baixa'}</button>`).join('')}
+          <span style="display:inline-block;width:18px;"></span>
+          <span class="tit" style="display:inline;">Gols</span>
+          ${['alta', 'media', 'baixa'].map((n) => `<button type="button" class="fchip conf" data-cg="${n}">${n === 'alta' ? '\u{1F7E2} Alta' : n === 'media' ? '\u{1F7E1} Média' : '\u{1F534} Baixa'}</button>`).join('')}
+          <button type="button" class="fchip" id="flimpa">Limpar</button></div>
+        <div id="infogrupo"></div>
+        <div class="tit" id="fcont" style="margin:6px 0 0;"></div>
+      </div>
+      <table id="tbljogos">
         <tr><th>Hora</th><th>Liga</th><th>Jogo</th><th>Odds 1X2</th><th>Calculadora × H2H</th><th>Odds mercado</th><th>Seleção IA</th><th>Odd Over HT ao vivo<br><small>(fav até 1,60)</small></th><th>Status</th><th></th></tr>
         ${linhas}
       </table>
       <script>
+        const GINFO = ${JSON.stringify(Object.fromEntries(GRUPOS_PRE.map((g) => [g.k, { label: g.label, mercado: g.mercado, min: g.min }]))).replace(/</g, '\\u003c')};
+        (function () {
+          const G = new Set(), CF = new Set(), CG = new Set();
+          const rows = Array.from(document.querySelectorAll('#tbljogos tr[data-g]'));
+          function aplica() {
+            let n = 0;
+            rows.forEach((r) => {
+              const gs = (r.dataset.g || '').split(' ').filter(Boolean);
+              const okG = !G.size || gs.some((g) => G.has(g));
+              const okF = !CF.size || CF.has(r.dataset.cf);
+              const okO = !CG.size || CG.has(r.dataset.cg);
+              const ver = okG && okF && okO;
+              r.style.display = ver ? '' : 'none';
+              if (ver) n++;
+            });
+            document.querySelectorAll('[data-gf]').forEach((b) => b.classList.toggle('on', G.has(b.dataset.gf)));
+            document.querySelectorAll('button[data-cf]').forEach((b) => b.classList.toggle('on', CF.has(b.dataset.cf)));
+            document.querySelectorAll('button[data-cg]').forEach((b) => b.classList.toggle('on', CG.has(b.dataset.cg)));
+            document.getElementById('infogrupo').innerHTML = Array.from(G).map((k) => '<div><b>' + GINFO[k].label + '</b> · ' + GINFO[k].mercado + ' · mínima <b>' + GINFO[k].min + '</b></div>').join('');
+            document.getElementById('fcont').textContent = (G.size || CF.size || CG.size) ? n + ' de ' + rows.length + ' jogo(s) com os filtros marcados' : rows.length + ' jogo(s)';
+          }
+          function toggle(set, v) { if (set.has(v)) set.delete(v); else set.add(v); aplica(); }
+          document.getElementById('fbar').addEventListener('click', (e) => {
+            const b = e.target.closest('button'); if (!b) return;
+            if (b.id === 'flimpa') { G.clear(); CF.clear(); CG.clear(); aplica(); return; }
+            if (b.dataset.gf) toggle(G, b.dataset.gf);
+            else if (b.dataset.cf) toggle(CF, b.dataset.cf);
+            else if (b.dataset.cg) toggle(CG, b.dataset.cg);
+          });
+          aplica();
+        })();
         const SENHA = ${JSON.stringify(String(req.query.senha || '')).replace(/</g, '\\u003c')};
         document.addEventListener('click', async (e) => {
           const b = e.target.closest('button.sv'); if (!b) return;
