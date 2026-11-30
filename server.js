@@ -252,11 +252,28 @@ const OBSERVADOR_FILE = path.join(DATA_DIR, 'observador_log.json');
 const ARQUIVAR_APOS_MS = 60 * 60 * 1000;
 
 function lerArquivo(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch { return fallback; }
+  let txt;
+  try { txt = fs.readFileSync(file, 'utf8'); }
+  catch { return fallback; } // arquivo ainda não existe
+  try { return JSON.parse(txt); }
+  catch (e) {
+    // 30/11: blindagem — se o JSON estiver corrompido (ex.: deploy no meio da gravação),
+    // NÃO deixa o próximo salvamento sobrescrever: guarda uma cópia ao lado e avisa no log.
+    try {
+      const copia = `${file}.corrompido-${Date.now()}`;
+      fs.copyFileSync(file, copia);
+      console.error(`[BLINDAGEM] ${path.basename(file)} ilegível (${e.message}). Cópia guardada em ${path.basename(copia)}.`);
+    } catch (e2) {
+      console.error(`[BLINDAGEM] ${path.basename(file)} ilegível e a cópia falhou: ${e2.message}`);
+    }
+    return fallback;
+  }
 }
 function salvarArquivo(file, data) {
-  fs.writeFileSync(file, JSON.stringify(data), 'utf8');
+  // 30/11: gravação atômica (escreve em .tmp e renomeia) — um SIGTERM no meio não deixa o arquivo pela metade.
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(data), 'utf8');
+  fs.renameSync(tmp, file);
 }
 
 let dadosHist = lerArquivo(DATA_FILE, []);
