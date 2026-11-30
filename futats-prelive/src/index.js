@@ -9,6 +9,9 @@ const scheduler = require('./scheduler');
 const futatsClient = require('./futatsClient');
 const oddsStore = require('./oddsStore');
 const oddsVista = require('./oddsVista');
+const fichaOdds = require('./fichaOdds'); // 30/11 — odds digitadas na Ficha do jogo
+const fs = require('fs');
+const path = require('path');
 const oddsAno = require('./oddsAno'); // 21/11 — baixa as odds do ano (Over 2,5 e BTTS) à noite
 
 const app = express();
@@ -328,8 +331,12 @@ function oddTxt(v) {
   const n = parseFloat(v);
   return isNaN(n) ? '-' : n.toFixed(2);
 }
+function botaoFicha(j) {
+  return `<button type="button" class="fbtn" data-id="${j.id}">Ficha</button>`;
+}
+
 function jogoComOdds(j) {
-  return `${j.mandante} <small style="color:#9a9a96;">(${oddTxt(j.odd_casa)})</small> x ${j.visitante} <small style="color:#9a9a96;">(${oddTxt(j.odd_fora)})</small>`;
+  return `${j.mandante} <small style="color:#9a9a96;">(${oddTxt(j.odd_casa)})</small> x ${j.visitante} <small style="color:#9a9a96;">(${oddTxt(j.odd_fora)})</small> ${botaoFicha(j)}`;
 }
 
 // 29/11 — confiabilidade do jogo (análise paga se houver, senão cálculo local) em 'alta' | 'media' | 'baixa' | null
@@ -433,7 +440,7 @@ app.get('/', checarSenha, (req, res) => {
         <tr data-g="${gj.grupos.join(' ')}" data-cf="${gj.cf}" data-cg="${gj.cg}"${tend && tend.status === 'sim' ? ' class="tend"' : ''}>
           <td>${j.hora}</td>
           <td>${j.pais} — ${j.campeonato}</td>
-          <td>${j.mandante} x ${j.visitante}${tagsGrupo}</td>
+          <td>${j.mandante} x ${j.visitante} ${botaoFicha(j)}${tagsGrupo}</td>
           <td>${j.odd_casa} / ${j.odd_empate} / ${j.odd_fora}</td>
           <td style="font-size:12px;line-height:1.6;">${htmlCalcH2H(j)}</td>
           <td style="font-size:12px;line-height:1.5;">${htmlOddsMercado(j, oddsDoJogo(mapaOddsPagina, j))}</td>
@@ -462,6 +469,17 @@ app.get('/', checarSenha, (req, res) => {
         .chip.fogo { background: #f0b42920; color: #f0b429; }
         .chip.neutro { background: #2c2c30; color: #9a9a96; }
         .chip.contra { background: #3a1b1b; color: #f85149; }
+        .fbtn { background: transparent; color: #4fd1c5; border: 1px solid #2c6e68; border-radius: 6px; padding: 1px 8px; font-size: 11px; margin-left: 4px; }
+        .fbtn:hover { background: #12302d; }
+        #fov { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.65); z-index: 50; overflow-y: auto; padding: 24px 12px; }
+        #fpanel { max-width: 760px; margin: 0 auto; background: #151518; border: 1px solid #2c2c30; border-radius: 12px; padding: 16px 18px; position: relative; }
+        #fpanel .fx { position: absolute; right: 12px; top: 10px; background: transparent; color: #9a9a96; font-size: 20px; padding: 0 8px; }
+        #fpanel table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+        #fpanel th { font-size: 11px; color: #9a9a96; font-weight: 600; padding: 4px; border-bottom: 1px solid #3a3a40; }
+        #fpanel td { font-size: 12px; padding: 6px 4px; border-bottom: 1px solid #2c2c30; }
+        #fpanel input.fo { width: 60px; background: #1c1c1c; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 4px; text-align: center; }
+        .fv { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 6px; }
+        .fv.g { background: #12301c; color: #3fb950; } .fv.y { background: #33290d; color: #d29922; } .fv.r { background: #3a1b1b; color: #f85149; } .fv.n { background: #2c2c30; color: #9a9a96; }
         .gtag { display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 5px; background: #2c2c30; color: #c9d1d9; margin: 3px 3px 0 0; }
         .fbar { background: #151518; border: 1px solid #2c2c30; border-radius: 10px; padding: 12px 16px; margin: 0 0 16px; }
         .fbar .tit { font-size: 12px; color: #9a9a96; margin: 0 0 6px; }
@@ -494,6 +512,7 @@ app.get('/', checarSenha, (req, res) => {
         <div id="infogrupo"></div>
         <div class="tit" id="fcont" style="margin:6px 0 0;"></div>
       </div>
+      <div id="fov"><div id="fpanel"></div></div>
       <table id="tbljogos">
         <tr><th>Hora</th><th>Liga</th><th>Jogo</th><th>Odds 1X2</th><th>Calculadora × H2H</th><th>Odds mercado</th><th>Seleção IA</th><th>Odd Over HT ao vivo<br><small>(fav até 1,60)</small></th><th>Status</th><th></th></tr>
         ${linhas}
@@ -529,6 +548,57 @@ app.get('/', checarSenha, (req, res) => {
             else if (b.dataset.cg) toggle(CG, b.dataset.cg);
           });
           aplica();
+        })();
+
+        // 30/11 — Ficha do jogo (janela aberta pelo botão "Ficha")
+        (function () {
+          const ov = document.getElementById('fov'), pn = document.getElementById('fpanel');
+          const SEN = ${JSON.stringify(String(req.query.senha || '')).replace(/</g, '\\u003c')};
+          function f2(x) { return x.toFixed(2).replace('.', ','); }
+          function ver(inp) {
+            const td = inp.closest('tr').querySelector('.fv');
+            const j = parseFloat(inp.dataset.j), mn = parseFloat(inp.dataset.m);
+            const o = parseFloat((inp.value || '').replace(',', '.'));
+            if (!(j > 0)) { td.className = 'fv n'; td.textContent = 'poucos jogos'; return; }
+            if (!o) { td.className = 'fv n'; td.textContent = 'sem odd'; return; }
+            if (o >= mn) { td.className = 'fv g'; td.textContent = 'acima da mínima'; }
+            else if (o >= j) { td.className = 'fv y'; td.textContent = 'entre justa e mínima'; }
+            else { td.className = 'fv r'; td.textContent = 'abaixo da justa'; }
+          }
+          function fechar() { ov.style.display = 'none'; pn.innerHTML = ''; }
+          document.addEventListener('click', async (e) => {
+            const b = e.target.closest('.fbtn');
+            if (b) {
+              ov.style.display = 'block'; pn.innerHTML = '<div style="color:#9a9a96;padding:20px;">Carregando a ficha…</div>';
+              try {
+                const r = await fetch('/ficha/' + encodeURIComponent(b.dataset.id) + '?senha=' + encodeURIComponent(SEN));
+                const d = await r.json();
+                pn.innerHTML = '<button type="button" class="fx" aria-label="Fechar">×</button>' + (d.html || d.erro || 'sem dados');
+                pn.querySelectorAll('input.fo').forEach(ver);
+              } catch (err) { pn.innerHTML = '<div style="color:#f85149;padding:20px;">Erro de rede ao abrir a ficha.</div>'; }
+              return;
+            }
+            if (e.target.closest('.fx') || e.target === ov) fechar();
+          });
+          document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') fechar();
+            if (e.key === 'Enter' && e.target.matches('#fpanel input.fo')) { e.preventDefault(); e.target.blur(); }
+          });
+          document.addEventListener('input', (e) => { if (e.target.matches('#fpanel input.fo')) ver(e.target); });
+          document.addEventListener('change', async (e) => {
+            const inp = e.target; if (!inp.matches('#fpanel input.fo')) return;
+            const st = inp.closest('tr').querySelector('.fs'); const odd = inp.value.trim();
+            if (!odd) return;
+            try {
+              const r = await fetch('/ficha-odds/' + encodeURIComponent(inp.dataset.id) + '?senha=' + encodeURIComponent(SEN), {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mercado: inp.dataset.mercado, odd, justa: inp.dataset.j, minima: inp.dataset.m, n: inp.dataset.n })
+              });
+              const d = await r.json();
+              st.textContent = d.ok ? 'salvo às ' + d.hora.slice(0, 5) : (d.erro || 'não salvou');
+              st.style.color = d.ok ? '#3fb950' : '#f85149';
+            } catch (err) { st.textContent = 'erro de rede'; st.style.color = '#f85149'; }
+          });
         })();
         const SENHA = ${JSON.stringify(String(req.query.senha || '')).replace(/</g, '\\u003c')};
         document.addEventListener('click', async (e) => {
@@ -1182,6 +1252,225 @@ app.get('/historico-confiabilidade', checarSenha, (req, res) => {
     </body>
     </html>
   `);
+});
+
+
+// ═══ 30/11 — FICHA DO JOGO ═══════════════════════════════════════════════
+// "Meu perfil" = jogos já encerrados do próprio histórico com a MESMA confiabilidade
+// (Favorito e Gols), o MESMO lado do favorito e a MESMA faixa de odd do favorito.
+// "Base geral" = baseGeral.json (base de ~34 mil jogos; só lado + faixa de odd do
+// favorito, sem confiabilidade). Justa/mínima (justa × 1,05) saem do Meu perfil, e
+// só com pelo menos AMOSTRA_MIN_FICHA jogos.
+const AMOSTRA_MIN_FICHA = 30;
+let _baseGeral = null;
+function baseGeral() {
+  if (!_baseGeral) {
+    try { _baseGeral = JSON.parse(fs.readFileSync(path.join(__dirname, 'baseGeral.json'), 'utf8')); }
+    catch (err) { console.error('[ficha] baseGeral.json não carregou:', err.message); _baseGeral = { bandas: [], celulas: {}, periodo: [null, null], total: 0 }; }
+  }
+  return _baseGeral;
+}
+function bandaFav(fo) {
+  const B = baseGeral().bandas;
+  for (let i = 0; i < B.length - 1; i++) if (fo >= B[i] && fo < B[i + 1]) return i;
+  return null;
+}
+function txtFaixa(i) {
+  const B = baseGeral().bandas;
+  return B[i + 1] >= 99 ? `acima de ${f2(B[i])}` : `${f2(B[i])}–${f2(B[i + 1])}`;
+}
+function pct1(x) { return (x * 100).toFixed(1).replace('.', ',') + '%'; }
+
+function resFav(g) {
+  const rf = g.resultado_final;
+  if (!rf || rf.golsCasa == null || rf.golsFora == null) return null;
+  const lado = ladoFavorito(g);
+  if (!lado) return null;
+  const fg = lado === 'casa' ? rf.golsCasa : rf.golsFora;
+  const ug = lado === 'casa' ? rf.golsFora : rf.golsCasa;
+  return { fg, ug, tot: rf.golsCasa + rf.golsFora, bt: rf.golsCasa > 0 && rf.golsFora > 0 };
+}
+
+function somarMetricas(lista) {
+  const m = { n: 0, v: 0, e: 0, p: 0, o15: 0, o25: 0, bt: 0, gols: 0 };
+  for (const r of lista) {
+    m.n++;
+    if (r.fg > r.ug) m.v++; else if (r.fg === r.ug) m.e++; else m.p++;
+    if (r.tot >= 2) m.o15++;
+    if (r.tot >= 3) m.o25++;
+    if (r.bt) m.bt++;
+    m.gols += r.tot;
+  }
+  m.gols = m.n ? m.gols / m.n : 0;
+  return m;
+}
+
+function meuPerfil(j) {
+  const nf = j.calculo && j.calculo.favorito && j.calculo.favorito.nivel;
+  const ng = j.calculo && j.calculo.gols && j.calculo.gols.nivel;
+  const lado = ladoFavorito(j);
+  const fo = oddFavorito(j);
+  if (!nf || !ng || !lado || fo === null) return null;
+  const banda = bandaFav(fo);
+  const lista = [];
+  for (const g of store.getAllGames()) {
+    if (String(g.id) === String(j.id) || !g.calculo || !g.resultado_final) continue;
+    if ((g.calculo.favorito && g.calculo.favorito.nivel) !== nf) continue;
+    if ((g.calculo.gols && g.calculo.gols.nivel) !== ng) continue;
+    if (ladoFavorito(g) !== lado) continue;
+    const gf = oddFavorito(g);
+    if (gf === null || bandaFav(gf) !== banda) continue;
+    const r = resFav(g);
+    if (r) lista.push(r);
+  }
+  return somarMetricas(lista);
+}
+
+function linhasMercado(m) {
+  // [chave, rótulo, acertos, base de jogos]
+  return {
+    vence: m ? m.v / m.n : null,
+    dc: m ? (m.v + m.e) / m.n : null,
+    dnb: m && m.v + m.p > 0 ? m.v / (m.v + m.p) : null,
+    o15: m ? m.o15 / m.n : null,
+    o25: m ? m.o25 / m.n : null,
+    bt: m ? m.bt / m.n : null,
+  };
+}
+
+function htmlFicha(j) {
+  const lado = ladoFavorito(j);
+  const fo = oddFavorito(j);
+  const favNome = lado === 'casa' ? j.mandante : lado === 'fora' ? j.visitante : 'Favorito';
+  const nf = (j.calculo && j.calculo.favorito && j.calculo.favorito.nivel) || '-';
+  const ng = (j.calculo && j.calculo.gols && j.calculo.gols.nivel) || '-';
+  const banda = fo !== null ? bandaFav(fo) : null;
+  const perfil = lado && banda !== null ? meuPerfil(j) : null;
+  const bg = baseGeral();
+  const cel = lado && banda !== null ? bg.celulas[`${lado}|${banda}`] : null;
+  const mBase = cel && cel.n ? cel : null;
+  const pf = linhasMercado(perfil && perfil.n ? perfil : null);
+  const bs = linhasMercado(mBase);
+  const nPerfil = perfil ? perfil.n : 0;
+  const ok = nPerfil >= AMOSTRA_MIN_FICHA;
+  const salvos = fichaOdds.ultimasDoJogo(j.id);
+
+  const defs = [
+    ['vence', `${favNome} vence`],
+    ['dc', `Dupla chance ${favNome}`],
+    ['dnb', `Empate-anula ${favNome}`],
+    ['o15', 'Over 1,5'],
+    ['o25', 'Over 2,5'],
+    ['bt', 'Ambas marcam'],
+  ];
+  const linhas = defs.map(([k, rot]) => {
+    const a = pf[k], b = bs[k];
+    const justa = ok && a ? 1 / a : 0;
+    const sv = salvos[k];
+    const val = sv ? String(sv.odd).replace('.', ',') : '';
+    const stSalvo = sv ? `salvo às ${String(sv.hora).slice(0, 5)}` : '';
+    return `<tr>
+      <td>${escapeHtml(rot)}</td>
+      <td>${ok && a != null ? pct1(a) : '<span style="color:#666;">—</span>'}</td>
+      <td>${b != null ? pct1(b) : '<span style="color:#666;">—</span>'}</td>
+      <td>${justa ? f2(justa) : '—'}</td>
+      <td>${justa ? f2(justa * 1.05) : '—'}</td>
+      <td><input class="fo" type="text" inputmode="decimal" value="${val}" data-id="${j.id}" data-mercado="${k}" data-j="${justa ? justa.toFixed(4) : 0}" data-m="${justa ? (justa * 1.05).toFixed(4) : 0}" data-n="${nPerfil}"></td>
+      <td><span class="fv n">sem odd</span><div class="fs" style="font-size:10px;color:#9a9a96;">${stSalvo}</div></td>
+    </tr>`;
+  }).join('');
+
+  // H2H (últimos 5 confrontos) do ponto de vista do favorito
+  const h = j.calculo && j.calculo.h2h;
+  const t = j.calculo && j.calculo.tendencia;
+  let blocoH2H = '<div style="color:#666;font-size:12px;">Sem H2H para este jogo.</div>';
+  if (h) {
+    const favV = lado === 'casa' ? h.mandanteV : h.mandanteD;
+    const azV = lado === 'casa' ? h.mandanteD : h.mandanteV;
+    const nConf = (t && t.nH2H) || (h.mandanteV + h.empates + h.mandanteD);
+    const caixa = (a, b) => `<div style="background:#1c1c20;border-radius:6px;padding:6px 8px;font-size:12px;line-height:1.4;"><b>${a}</b><br>${b}</div>`;
+    blocoH2H = `<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;">
+      ${caixa(escapeHtml(favNome), `${favV} vitória${favV === 1 ? '' : 's'}`)}
+      ${caixa('Empates', String(h.empates))}
+      ${caixa('Outro time', `${azV} vitória${azV === 1 ? '' : 's'}`)}
+      ${caixa('Média de gols', `${Number(h.mediaGols).toFixed(1).replace('.', ',')} (${nConf} jogos)`)}
+      ${caixa('Calculadora', t && t.mediaCalc != null ? fmtMedia(t.mediaCalc) + ' gols' : '—')}
+    </div>
+    <div style="font-size:11px;color:#9a9a96;margin-top:4px;">V-E-D do mandante: ${h.mandanteV}V-${h.empates}E-${h.mandanteD}D · só os últimos 5 confrontos (cerca de 2 anos).</div>`;
+  }
+
+  const caps = capturasHistorico();
+  const o25txt = movimentoOver25(j, caps);
+  const bttxt = bttsHistorico(j, caps);
+
+  const faixa = banda !== null ? txtFaixa(banda) : '—';
+  const ladoTxt = lado === 'casa' ? 'favorito em casa' : lado === 'fora' ? 'favorito visitante' : 'sem favorito definido';
+  const nBase = mBase ? mBase.n : 0;
+  const per = bg.periodo || [null, null];
+  const aviso = !perfil
+    ? 'Este jogo ainda não tem cálculo local de confiabilidade — só a Base geral aparece.'
+    : (!ok ? `Meu perfil com poucos jogos (${nPerfil}, mínimo ${AMOSTRA_MIN_FICHA}): sem justa, mínima nem veredito.` : '');
+  const fmtD = (d) => (d ? String(d).split('-').reverse().join('/') : '?');
+
+  return `
+    <div style="font-size:16px;font-weight:700;">${escapeHtml(j.mandante)} x ${escapeHtml(j.visitante)}</div>
+    <div style="font-size:12px;color:#9a9a96;">${escapeHtml(j.pais || '')} — ${escapeHtml(j.campeonato || '')} · ${j.data ? String(j.data).slice(8, 10) + '/' + String(j.data).slice(5, 7) : ''} ${escapeHtml(j.hora || '')} · odds ${oddTxt(j.odd_casa)} / ${oddTxt(j.odd_empate)} / ${oddTxt(j.odd_fora)}</div>
+    <div style="margin:8px 0;">
+      <span class="gtag">Fav ${escapeHtml(nf)}</span><span class="gtag">Gols ${escapeHtml(ng)}</span><span class="gtag">${ladoTxt} ${fo !== null ? f2(fo) : ''}</span>
+    </div>
+    <div style="font-size:11px;color:#9a9a96;margin:12px 0 6px;font-weight:700;">H2H — últimos 5 confrontos</div>
+    ${blocoH2H}
+    <div style="font-size:11px;color:#9a9a96;margin:12px 0 6px;font-weight:700;">Odds de mercado (pré-jogo)</div>
+    <div style="font-size:12px;line-height:1.6;">Over 2,5: ${o25txt}<br>BTTS: ${bttxt}</div>
+    <div style="font-size:11px;color:#9a9a96;margin:14px 0 6px;font-weight:700;">Meu perfil × Base geral · digite a odd do corretor</div>
+    <table>
+      <colgroup><col style="width:22%"><col style="width:12%"><col style="width:12%"><col style="width:9%"><col style="width:10%"><col style="width:14%"><col style="width:21%"></colgroup>
+      <tr><th>Mercado</th><th>Meu perfil<br>(${nPerfil} jogos)</th><th>Base geral<br>(${nBase.toLocaleString('pt-BR')} jogos)</th><th>Justa</th><th>Mínima</th><th>Odd corretor</th><th>Veredito</th></tr>
+      ${linhas}
+    </table>
+    ${aviso ? `<div style="font-size:12px;color:#d29922;margin-top:8px;">${aviso}</div>` : ''}
+    <div style="font-size:11px;color:#9a9a96;margin-top:8px;line-height:1.5;">
+      <b>Meu perfil:</b> jogos encerrados do histórico com Favorito ${escapeHtml(nf)}, Gols ${escapeHtml(ng)}, ${ladoTxt} e odd do favorito entre ${faixa}. Justa e mínima (justa × 1,05) saem daqui.<br>
+      <b>Base geral:</b> ${bg.total ? bg.total.toLocaleString('pt-BR') : 0} jogos (${fmtD(per[0])} a ${fmtD(per[1])}) com ${ladoTxt} na mesma faixa de odd, sem olhar a confiabilidade.<br>
+      A odd que você digitar é salva (por jogo e mercado, com a hora).
+    </div>`;
+}
+
+app.get('/ficha/:id', checarSenha, (req, res) => {
+  const j = store.getGame(req.params.id);
+  if (!j) return res.status(404).json({ ok: false, erro: 'Jogo não encontrado.' });
+  try {
+    res.json({ ok: true, html: htmlFicha(j) });
+  } catch (err) {
+    console.error('[ficha] erro:', err);
+    res.status(500).json({ ok: false, erro: 'Erro ao montar a ficha.' });
+  }
+});
+
+const MERCADOS_FICHA = ['vence', 'dc', 'dnb', 'o15', 'o25', 'bt'];
+app.post('/ficha-odds/:id', checarSenha, (req, res) => {
+  const j = store.getGame(req.params.id);
+  if (!j) return res.status(404).json({ ok: false, erro: 'Jogo não encontrado.' });
+  const b = req.body || {};
+  if (!MERCADOS_FICHA.includes(b.mercado)) return res.status(400).json({ ok: false, erro: 'Mercado inválido.' });
+  const odd = fichaOdds.parseOdd(b.odd);
+  if (odd === null) return res.status(400).json({ ok: false, erro: 'Odd inválida (use 1,01 a 50).' });
+  const justa = parseFloat(b.justa), minima = parseFloat(b.minima), n = parseInt(b.n, 10);
+  const linha = fichaOdds.salvar({
+    id: j.id,
+    data: j.data ? String(j.data).slice(0, 10) : null,
+    hora: j.hora || null,
+    mandante: j.mandante,
+    visitante: j.visitante,
+    campeonato: j.campeonato,
+    odd_fav: oddFavorito(j),
+    mercado: b.mercado,
+    odd,
+    justa_perfil: justa > 0 ? justa : null,
+    minima_perfil: minima > 0 ? minima : null,
+    n_perfil: Number.isFinite(n) ? n : null,
+  });
+  res.json({ ok: true, odd, hora: linha.salvo_hora_brt });
 });
 
 // Mostra o texto completo de uma análise já feita
