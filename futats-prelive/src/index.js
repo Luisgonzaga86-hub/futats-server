@@ -326,6 +326,26 @@ function oddFavorito(j) {
   return Math.min(oc, of_);
 }
 
+// 30/11 — REGRA DO UNDER 2,5 (estudo de 30/11: Under 66% em 162 jogos, justa 1,51 / mín 1,59):
+// favorito > 2,00 + Over 2,5 de mercado > 2,01 + H2H médio de gols < 2,4 (só vale com 3+ confrontos).
+// Jogo que se encaixa é jogo de UNDER: a ficha não deixa marcar valor em gols (Over 1,5, Over 2,5, Ambas marcam),
+// porque a odd alta do Over aí é o mercado avisando que vem pouco gol, não valor.
+const MERCADOS_GOLS_FICHA = ['o15', 'o25', 'bt'];
+function regraUnder(j, mapa) {
+  try {
+    if (!j) return { ativa: false };
+    const fo = oddFavorito(j);
+    const o = oddsDoJogo(mapa || carregarOdds(), j);
+    const o25 = o && o.over_25_back != null && isFinite(Number(o.over_25_back)) ? Number(o.over_25_back) : null;
+    const t = j.calculo && j.calculo.tendencia;
+    const h = j.calculo && j.calculo.h2h;
+    const n = (t && t.nH2H) || (h ? (h.mandanteV || 0) + (h.empates || 0) + (h.mandanteD || 0) : 0);
+    const med = t && t.mediaH2H != null ? Number(t.mediaH2H) : (h && h.mediaGols != null ? Number(h.mediaGols) : null);
+    const ativa = fo != null && fo > 2.0 && o25 != null && o25 > 2.01 && med != null && isFinite(med) && n >= 3 && med < 2.4;
+    return { ativa, fo, o25, med, n };
+  } catch (e) { return { ativa: false }; }
+}
+
 // 29/11 — odds 1X2 de cada time entre parênteses ao lado do nome (sugestão de múltipla e tendência de gols)
 function oddTxt(v) {
   const n = parseFloat(v);
@@ -560,6 +580,7 @@ app.get('/', checarSenha, (req, res) => {
             const td = inp.closest('tr').querySelector('.fv');
             const j = parseFloat(inp.dataset.j), mn = parseFloat(inp.dataset.m);
             const o = parseFloat((inp.value || '').replace(',', '.'));
+            if (inp.dataset.bloq === 'under') { td.className = 'fv r'; td.textContent = '🚫 jogo de Under — não vale'; return; }
             if (!(j > 0)) { td.className = 'fv n'; td.textContent = 'sem amostra'; return; }
             if (!o) { td.className = 'fv n'; td.textContent = 'sem odd'; return; }
             if (inp.dataset.mercado === 'vence' && inp.dataset.lo) {
@@ -799,6 +820,7 @@ app.get('/interno/jogos-do-dia', checarTokenInterno, (req, res) => {
         const g = (j.calculo && j.calculo.gols) || {};
         const r = j.resultado_final && j.resultado_final.golsCasa != null && j.resultado_final.golsFora != null ? j.resultado_final : null;
         const confPaga = j.analisado ? j.analise_estruturada || {} : null;
+        const ur = regraUnder(j, mapa);
         const confLocal = j.calculado ? j.calculo || {} : null;
         return {
           id: j.id,
@@ -824,9 +846,32 @@ app.get('/interno/jogos-do-dia', checarTokenInterno, (req, res) => {
             gols: (confPaga && confPaga.gols) || (confLocal && confLocal.gols && confLocal.gols.nivel) || '-',
           },
           ft: r ? { c: r.golsCasa, f: r.golsFora, htc: r.htCasa != null ? r.htCasa : null, htf: r.htFora != null ? r.htFora : null } : null,
+          under: ur.ativa ? { ativa: true, fav: ur.fo, o25: ur.o25, h2h: ur.med, n: ur.n } : null, // 30/11 — regra do Under
         };
       });
-    res.json({ data: hoje, total: jogos.length, jogos });
+    // 30/11 — entradas da Ficha que passaram (odd salva >= mínima): o observador do live marca esses jogos.
+    const fichaDia = [];
+    try {
+      const ult = new Map();
+      for (const r of fichaOdds.ler()) {
+        if (!r || r.id == null || !r.mercado) continue;
+        if (String(r.data || '').slice(0, 10) !== hoje) continue;
+        ult.set(`${r.id}|${r.mercado}`, r);
+      }
+      for (const r of ult.values()) {
+        if (!(r.minima_perfil > 0 && r.odd >= r.minima_perfil)) continue;
+        if (MERCADOS_GOLS_FICHA.includes(r.mercado) && regraUnder(store.getGame(r.id), mapa).ativa) continue; // gols em jogo de Under não conta
+        fichaDia.push({
+          id: r.id, mandante: r.mandante, visitante: r.visitante, mercado: r.mercado,
+          odd: r.odd, minima: r.minima_perfil, justa: r.justa_perfil || null,
+          fonte: r.fonte || null, n: r.n_perfil || null, odd_fav: r.odd_fav || null,
+          hora_salvo: r.salvo_hora_brt || null,
+        });
+      }
+    } catch (e2) {
+      console.error('[interno] jogos-do-dia (ficha):', e2.message);
+    }
+    res.json({ data: hoje, total: jogos.length, jogos, ficha: fichaDia });
   } catch (e) {
     console.error('[interno] jogos-do-dia:', e.message);
     res.status(500).json({ error: e.message });
@@ -1372,6 +1417,7 @@ function htmlFicha(j) {
   const loBanda = banda !== null ? baseGeral().bandas[banda] : null;
   const hiBanda = banda !== null ? baseGeral().bandas[banda + 1] : null;
   const salvos = fichaOdds.ultimasDoJogo(j.id);
+  const under = regraUnder(j);
 
   const defs = [
     ['vence', `${favNome} vence`],
@@ -1388,14 +1434,15 @@ function htmlFicha(j) {
     const sv = salvos[k];
     const val = sv ? String(sv.odd).replace('.', ',') : '';
     const stSalvo = sv ? `salvo às ${String(sv.hora).slice(0, 5)}` : '';
+    const bloq = under.ativa && MERCADOS_GOLS_FICHA.includes(k);
     return `<tr>
       <td>${escapeHtml(rot)}</td>
       <td>${ok && a != null ? pct1(a) : '<span style="color:#666;">—</span>'}</td>
       <td>${b != null ? pct1(b) : '<span style="color:#666;">—</span>'}</td>
       <td>${justa ? f2(justa) : '—'}</td>
       <td>${justa ? f2(justa * 1.05) : '—'}</td>
-      <td><input class="fo" type="text" inputmode="decimal" value="${val}" data-id="${j.id}" data-mercado="${k}" data-j="${justa ? justa.toFixed(4) : 0}" data-m="${justa ? (justa * 1.05).toFixed(4) : 0}" data-n="${nUsado}" data-fonte="${fonte}"${k === 'vence' && fo !== null && loBanda !== null ? ` data-lo="${loBanda}" data-hi="${hiBanda}" data-fo="${fo}"` : ''}></td>
-      <td><span class="fv n">sem odd</span><div class="fs" style="font-size:10px;color:#9a9a96;">${stSalvo}</div></td>
+      <td><input class="fo" type="text" inputmode="decimal" value="${val}" data-id="${j.id}" data-mercado="${k}" data-j="${justa ? justa.toFixed(4) : 0}" data-m="${justa ? (justa * 1.05).toFixed(4) : 0}" data-n="${nUsado}" data-fonte="${fonte}"${bloq ? ' data-bloq="under"' : ''}${k === 'vence' && fo !== null && loBanda !== null ? ` data-lo="${loBanda}" data-hi="${hiBanda}" data-fo="${fo}"` : ''}></td>
+      <td>${bloq ? '<span class="fv r">🚫 jogo de Under — não vale</span>' : '<span class="fv n">sem odd</span>'}<div class="fs" style="font-size:10px;color:#9a9a96;">${stSalvo}</div></td>
     </tr>`;
   }).join('');
 
@@ -1437,6 +1484,7 @@ function htmlFicha(j) {
   return `
     <div style="font-size:16px;font-weight:700;">${escapeHtml(j.mandante)} x ${escapeHtml(j.visitante)}</div>
     <div style="font-size:12px;color:#9a9a96;">${escapeHtml(j.pais || '')} — ${escapeHtml(j.campeonato || '')} · ${j.data ? String(j.data).slice(8, 10) + '/' + String(j.data).slice(5, 7) : ''} ${escapeHtml(j.hora || '')} · odds ${oddTxt(j.odd_casa)} / ${oddTxt(j.odd_empate)} / ${oddTxt(j.odd_fora)}</div>
+    ${under.ativa ? `<div style="margin:10px 0;background:#3a1b1b;border:1px solid #8a2c2c;border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.5;color:#ffd7d4;">🚫 <b>JOGO DE UNDER</b> — favorito ${f2(under.fo)}, Over 2,5 de mercado ${f2(under.o25)}, H2H médio ${fmtMedia(under.med)} gols (${under.n} confrontos).<br>Regra testada: Under 2,5 acertou 66% em 162 jogos (justa 1,51, mínima 1,59). <b>Não vale entrar em gols</b> (Over 1,5, Over 2,5, Ambas marcam), mesmo com a odd alta: a odd alta do Over aqui é o mercado esperando pouco gol.</div>` : ''}
     <div style="margin:8px 0;">
       <span class="gtag">Fav ${escapeHtml(nf)}</span><span class="gtag">Gols ${escapeHtml(ng)}</span><span class="gtag">${ladoTxt} ${fo !== null ? f2(fo) : ''}</span>
     </div>
@@ -1492,6 +1540,7 @@ app.post('/ficha-odds/:id', checarSenha, (req, res) => {
     minima_perfil: minima > 0 ? minima : null,
     n_perfil: Number.isFinite(n) ? n : null,
     fonte: ['perfil', 'semfaixa', 'base'].includes(b.fonte) ? b.fonte : null,
+    bloq_under: MERCADOS_GOLS_FICHA.includes(b.mercado) && regraUnder(j).ativa ? true : undefined,
   });
   res.json({ ok: true, odd, hora: linha.salvo_hora_brt });
 });
@@ -1528,12 +1577,14 @@ app.get('/ficha-lista', checarSenha, (req, res) => {
     ultimas.set(`${r.id}|${r.mercado}`, r);
   }
   const linhas = [];
+  const mapaOdds = carregarOdds();
   for (const r of ultimas.values()) {
-    const temValor = r.minima_perfil > 0 && r.odd >= r.minima_perfil;
-    const noLimite = !temValor && r.justa_perfil > 0 && r.odd >= r.justa_perfil;
-    if (!todas && !temValor) continue;
     const g = store.getGame(r.id);
-    linhas.push({ r, g, temValor, noLimite, res: resultadoEntrada(g, r.mercado, r.odd) });
+    const bloqUnder = MERCADOS_GOLS_FICHA.includes(r.mercado) && regraUnder(g, mapaOdds).ativa;
+    const temValor = !bloqUnder && r.minima_perfil > 0 && r.odd >= r.minima_perfil;
+    const noLimite = !bloqUnder && !temValor && r.justa_perfil > 0 && r.odd >= r.justa_perfil;
+    if (!todas && !temValor) continue;
+    linhas.push({ r, g, temValor, noLimite, bloqUnder, res: resultadoEntrada(g, r.mercado, r.odd) });
   }
   linhas.sort((a, b) => String(a.r.hora || '').localeCompare(String(b.r.hora || '')) || String(a.r.mandante).localeCompare(String(b.r.mandante)));
 
@@ -1554,7 +1605,7 @@ app.get('/ficha-lista', checarSenha, (req, res) => {
   const fonteTxt = { perfil: 'perfil', semfaixa: 'perfil faixas vizinhas (antes: sem faixa)', base: 'base' };
   const trs = linhas.map((l) => {
     const r = l.r;
-    const tag = l.temValor ? '' : (l.noLimite ? ' <span style="color:#d29922;font-size:11px;">(entre justa e mínima)</span>' : ' <span style="color:#f85149;font-size:11px;">(abaixo)</span>');
+    const tag = l.bloqUnder ? ' <span style="color:#f85149;font-size:11px;">🚫 jogo de Under — gols não valem</span>' : l.temValor ? '' : (l.noLimite ? ' <span style="color:#d29922;font-size:11px;">(entre justa e mínima)</span>' : ' <span style="color:#f85149;font-size:11px;">(abaixo)</span>');
     return `<tr>
       <td>${escapeHtml(r.hora ? String(r.hora).slice(0, 5) : '')}</td>
       <td>${escapeHtml(r.mandante)} x ${escapeHtml(r.visitante)}<div style="font-size:11px;color:#9a9a96;">${escapeHtml(r.campeonato || '')}</div></td>
