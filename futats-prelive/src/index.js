@@ -559,8 +559,13 @@ app.get('/', checarSenha, (req, res) => {
             const td = inp.closest('tr').querySelector('.fv');
             const j = parseFloat(inp.dataset.j), mn = parseFloat(inp.dataset.m);
             const o = parseFloat((inp.value || '').replace(',', '.'));
-            if (!(j > 0)) { td.className = 'fv n'; td.textContent = 'poucos jogos'; return; }
+            if (!(j > 0)) { td.className = 'fv n'; td.textContent = 'sem amostra'; return; }
             if (!o) { td.className = 'fv n'; td.textContent = 'sem odd'; return; }
+            if (inp.dataset.mercado === 'vence' && inp.dataset.lo) {
+              const lo = parseFloat(inp.dataset.lo), hi = parseFloat(inp.dataset.hi), fo = parseFloat(inp.dataset.fo);
+              if (o < lo || o >= hi) { td.className = 'fv n'; td.textContent = 'odd fora da faixa (pré ' + f2(fo) + ')'; td.style.color = '#d29922'; return; }
+              td.style.color = '';
+            }
             if (o >= mn) { td.className = 'fv g'; td.textContent = 'acima da mínima'; }
             else if (o >= j) { td.className = 'fv y'; td.textContent = 'entre justa e mínima'; }
             else { td.className = 'fv r'; td.textContent = 'abaixo da justa'; }
@@ -592,7 +597,7 @@ app.get('/', checarSenha, (req, res) => {
             try {
               const r = await fetch('/ficha-odds/' + encodeURIComponent(inp.dataset.id) + '?senha=' + encodeURIComponent(SEN), {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ mercado: inp.dataset.mercado, odd, justa: inp.dataset.j, minima: inp.dataset.m, n: inp.dataset.n })
+                body: JSON.stringify({ mercado: inp.dataset.mercado, odd, justa: inp.dataset.j, minima: inp.dataset.m, n: inp.dataset.n, fonte: inp.dataset.fonte })
               });
               const d = await r.json();
               st.textContent = d.ok ? 'salvo às ' + d.hora.slice(0, 5) : (d.erro || 'não salvou');
@@ -1305,7 +1310,7 @@ function somarMetricas(lista) {
   return m;
 }
 
-function meuPerfil(j) {
+function meuPerfil(j, semFaixa) {
   const nf = j.calculo && j.calculo.favorito && j.calculo.favorito.nivel;
   const ng = j.calculo && j.calculo.gols && j.calculo.gols.nivel;
   const lado = ladoFavorito(j);
@@ -1319,7 +1324,7 @@ function meuPerfil(j) {
     if ((g.calculo.gols && g.calculo.gols.nivel) !== ng) continue;
     if (ladoFavorito(g) !== lado) continue;
     const gf = oddFavorito(g);
-    if (gf === null || bandaFav(gf) !== banda) continue;
+    if (!semFaixa && (gf === null || bandaFav(gf) !== banda)) continue;
     const r = resFav(g);
     if (r) lista.push(r);
   }
@@ -1345,14 +1350,25 @@ function htmlFicha(j) {
   const nf = (j.calculo && j.calculo.favorito && j.calculo.favorito.nivel) || '-';
   const ng = (j.calculo && j.calculo.gols && j.calculo.gols.nivel) || '-';
   const banda = fo !== null ? bandaFav(fo) : null;
-  const perfil = lado && banda !== null ? meuPerfil(j) : null;
+  const perfilCheio = lado && banda !== null ? meuPerfil(j) : null;
+  const perfilSF = lado && banda !== null && !(perfilCheio && perfilCheio.n >= AMOSTRA_MIN_FICHA) ? meuPerfil(j, true) : null;
   const bg = baseGeral();
   const cel = lado && banda !== null ? bg.celulas[`${lado}|${banda}`] : null;
   const mBase = cel && cel.n ? cel : null;
+  // Fonte da justa/mínima: 1) perfil completo (≥30), 2) perfil sem a faixa de odd (≥30), 3) Base geral
+  let fonte = 'nenhuma', perfil = perfilCheio;
+  if (perfilCheio && perfilCheio.n >= AMOSTRA_MIN_FICHA) fonte = 'perfil';
+  else if (perfilSF && perfilSF.n >= AMOSTRA_MIN_FICHA) { fonte = 'semfaixa'; perfil = perfilSF; }
+  else if (mBase) fonte = 'base';
+  const mUsado = fonte === 'perfil' || fonte === 'semfaixa' ? perfil : (fonte === 'base' ? mBase : null);
   const pf = linhasMercado(perfil && perfil.n ? perfil : null);
   const bs = linhasMercado(mBase);
+  const mJusta = linhasMercado(mUsado && mUsado.n ? mUsado : null);
   const nPerfil = perfil ? perfil.n : 0;
-  const ok = nPerfil >= AMOSTRA_MIN_FICHA;
+  const nUsado = mUsado ? mUsado.n : 0;
+  const ok = fonte === 'perfil' || fonte === 'semfaixa';
+  const loBanda = banda !== null ? baseGeral().bandas[banda] : null;
+  const hiBanda = banda !== null ? baseGeral().bandas[banda + 1] : null;
   const salvos = fichaOdds.ultimasDoJogo(j.id);
 
   const defs = [
@@ -1365,7 +1381,8 @@ function htmlFicha(j) {
   ];
   const linhas = defs.map(([k, rot]) => {
     const a = pf[k], b = bs[k];
-    const justa = ok && a ? 1 / a : 0;
+    const jj = mJusta[k];
+    const justa = jj ? 1 / jj : 0;
     const sv = salvos[k];
     const val = sv ? String(sv.odd).replace('.', ',') : '';
     const stSalvo = sv ? `salvo às ${String(sv.hora).slice(0, 5)}` : '';
@@ -1375,7 +1392,7 @@ function htmlFicha(j) {
       <td>${b != null ? pct1(b) : '<span style="color:#666;">—</span>'}</td>
       <td>${justa ? f2(justa) : '—'}</td>
       <td>${justa ? f2(justa * 1.05) : '—'}</td>
-      <td><input class="fo" type="text" inputmode="decimal" value="${val}" data-id="${j.id}" data-mercado="${k}" data-j="${justa ? justa.toFixed(4) : 0}" data-m="${justa ? (justa * 1.05).toFixed(4) : 0}" data-n="${nPerfil}"></td>
+      <td><input class="fo" type="text" inputmode="decimal" value="${val}" data-id="${j.id}" data-mercado="${k}" data-j="${justa ? justa.toFixed(4) : 0}" data-m="${justa ? (justa * 1.05).toFixed(4) : 0}" data-n="${nUsado}" data-fonte="${fonte}"${k === 'vence' && fo !== null && loBanda !== null ? ` data-lo="${loBanda}" data-hi="${hiBanda}" data-fo="${fo}"` : ''}></td>
       <td><span class="fv n">sem odd</span><div class="fs" style="font-size:10px;color:#9a9a96;">${stSalvo}</div></td>
     </tr>`;
   }).join('');
@@ -1407,9 +1424,12 @@ function htmlFicha(j) {
   const ladoTxt = lado === 'casa' ? 'favorito em casa' : lado === 'fora' ? 'favorito visitante' : 'sem favorito definido';
   const nBase = mBase ? mBase.n : 0;
   const per = bg.periodo || [null, null];
-  const aviso = !perfil
-    ? 'Este jogo ainda não tem cálculo local de confiabilidade — só a Base geral aparece.'
-    : (!ok ? `Meu perfil com poucos jogos (${nPerfil}, mínimo ${AMOSTRA_MIN_FICHA}): sem justa, mínima nem veredito.` : '');
+  const nCheio = perfilCheio ? perfilCheio.n : 0;
+  let aviso = '';
+  if (!perfilCheio) aviso = 'Este jogo ainda não tem cálculo local de confiabilidade — justa e mínima saem da Base geral.';
+  else if (fonte === 'semfaixa') aviso = `Meu perfil completo com poucos jogos (${nCheio}, mínimo ${AMOSTRA_MIN_FICHA}). Justa e mínima saem do perfil sem a faixa de odd do favorito (Fav ${nf}, Gols ${ng}, ${ladoTxt}): ${nPerfil} jogos.`;
+  else if (fonte === 'base') aviso = `Meu perfil com poucos jogos (${nCheio}, mínimo ${AMOSTRA_MIN_FICHA}) e sem amostra suficiente mesmo sem a faixa de odd. Justa e mínima saem da <b>Base geral</b> (${nBase.toLocaleString('pt-BR')} jogos, sem olhar a confiabilidade): serve de piso, pode subestimar os gols em jogos de Gols Alta.`;
+  else if (fonte === 'nenhuma') aviso = 'Sem amostra para calcular justa e mínima.';
   const fmtD = (d) => (d ? String(d).split('-').reverse().join('/') : '?');
 
   return `
@@ -1425,12 +1445,12 @@ function htmlFicha(j) {
     <div style="font-size:11px;color:#9a9a96;margin:14px 0 6px;font-weight:700;">Meu perfil × Base geral · digite a odd do corretor</div>
     <table>
       <colgroup><col style="width:22%"><col style="width:12%"><col style="width:12%"><col style="width:9%"><col style="width:10%"><col style="width:14%"><col style="width:21%"></colgroup>
-      <tr><th>Mercado</th><th>Meu perfil<br>(${nPerfil} jogos)</th><th>Base geral<br>(${nBase.toLocaleString('pt-BR')} jogos)</th><th>Justa</th><th>Mínima</th><th>Odd corretor</th><th>Veredito</th></tr>
+      <tr><th>Mercado</th><th>${fonte === 'semfaixa' ? 'Perfil sem faixa' : 'Meu perfil'}<br>(${nPerfil} jogos)</th><th>Base geral<br>(${nBase.toLocaleString('pt-BR')} jogos)</th><th>Justa</th><th>Mínima</th><th>Odd corretor</th><th>Veredito</th></tr>
       ${linhas}
     </table>
     ${aviso ? `<div style="font-size:12px;color:#d29922;margin-top:8px;">${aviso}</div>` : ''}
     <div style="font-size:11px;color:#9a9a96;margin-top:8px;line-height:1.5;">
-      <b>Meu perfil:</b> jogos encerrados do histórico com Favorito ${escapeHtml(nf)}, Gols ${escapeHtml(ng)}, ${ladoTxt} e odd do favorito entre ${faixa}. Justa e mínima (justa × 1,05) saem daqui.<br>
+      <b>Meu perfil:</b> jogos encerrados do histórico com Favorito ${escapeHtml(nf)}, Gols ${escapeHtml(ng)}, ${ladoTxt} e odd do favorito entre ${faixa}. Justa e mínima (justa × 1,05) saem daqui quando há ao menos ${AMOSTRA_MIN_FICHA} jogos; senão, do perfil sem a faixa de odd, e por último da Base geral.<br>
       <b>Base geral:</b> ${bg.total ? bg.total.toLocaleString('pt-BR') : 0} jogos (${fmtD(per[0])} a ${fmtD(per[1])}) com ${ladoTxt} na mesma faixa de odd, sem olhar a confiabilidade.<br>
       A odd que você digitar é salva (por jogo e mercado, com a hora).
     </div>`;
@@ -1469,6 +1489,7 @@ app.post('/ficha-odds/:id', checarSenha, (req, res) => {
     justa_perfil: justa > 0 ? justa : null,
     minima_perfil: minima > 0 ? minima : null,
     n_perfil: Number.isFinite(n) ? n : null,
+    fonte: ['perfil', 'semfaixa', 'base'].includes(b.fonte) ? b.fonte : null,
   });
   res.json({ ok: true, odd, hora: linha.salvo_hora_brt });
 });
