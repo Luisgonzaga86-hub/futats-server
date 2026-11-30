@@ -1311,7 +1311,7 @@ function somarMetricas(lista) {
   return m;
 }
 
-function meuPerfil(j, semFaixa) {
+function meuPerfil(j, vizinhas) {
   const nf = j.calculo && j.calculo.favorito && j.calculo.favorito.nivel;
   const ng = j.calculo && j.calculo.gols && j.calculo.gols.nivel;
   const lado = ladoFavorito(j);
@@ -1325,7 +1325,8 @@ function meuPerfil(j, semFaixa) {
     if ((g.calculo.gols && g.calculo.gols.nivel) !== ng) continue;
     if (ladoFavorito(g) !== lado) continue;
     const gf = oddFavorito(g);
-    if (!semFaixa && (gf === null || bandaFav(gf) !== banda)) continue;
+    const bg2 = gf === null ? null : bandaFav(gf);
+    if (bg2 === null || (vizinhas ? Math.abs(bg2 - banda) > 1 : bg2 !== banda)) continue;
     const r = resFav(g);
     if (r) lista.push(r);
   }
@@ -1352,7 +1353,7 @@ function htmlFicha(j) {
   const ng = (j.calculo && j.calculo.gols && j.calculo.gols.nivel) || '-';
   const banda = fo !== null ? bandaFav(fo) : null;
   const perfilCheio = lado && banda !== null ? meuPerfil(j) : null;
-  const perfilSF = lado && banda !== null && !(perfilCheio && perfilCheio.n >= AMOSTRA_MIN_FICHA) ? meuPerfil(j, true) : null;
+  const perfilSF = lado && banda !== null && !(perfilCheio && perfilCheio.n >= AMOSTRA_MIN_FICHA) ? meuPerfil(j, true) : null; // 'true' = faixa do favorito e as vizinhas (±1)
   const bg = baseGeral();
   const cel = lado && banda !== null ? bg.celulas[`${lado}|${banda}`] : null;
   const mBase = cel && cel.n ? cel : null;
@@ -1428,7 +1429,7 @@ function htmlFicha(j) {
   const nCheio = perfilCheio ? perfilCheio.n : 0;
   let aviso = '';
   if (!perfilCheio) aviso = 'Este jogo ainda não tem cálculo local de confiabilidade — justa e mínima saem da Base geral.';
-  else if (fonte === 'semfaixa') aviso = `Meu perfil completo com poucos jogos (${nCheio}, mínimo ${AMOSTRA_MIN_FICHA}). Justa e mínima saem do perfil sem a faixa de odd do favorito (Fav ${nf}, Gols ${ng}, ${ladoTxt}): ${nPerfil} jogos.`;
+  else if (fonte === 'semfaixa') aviso = `Meu perfil completo com poucos jogos (${nCheio}, mínimo ${AMOSTRA_MIN_FICHA}). Justa e mínima saem do perfil com a faixa de odd do favorito mais as vizinhas (Fav ${nf}, Gols ${ng}, ${ladoTxt}, odd entre ${f2(baseGeral().bandas[Math.max(0, banda - 1)])} e ${baseGeral().bandas[Math.min(baseGeral().bandas.length - 1, banda + 2)] >= 99 ? 'acima' : f2(baseGeral().bandas[Math.min(baseGeral().bandas.length - 1, banda + 2)])}): ${nPerfil} jogos.`;
   else if (fonte === 'base') aviso = `Meu perfil com poucos jogos (${nCheio}, mínimo ${AMOSTRA_MIN_FICHA}) e sem amostra suficiente mesmo sem a faixa de odd. Justa e mínima saem da <b>Base geral</b> (${nBase.toLocaleString('pt-BR')} jogos, sem olhar a confiabilidade): serve de piso, pode subestimar os gols em jogos de Gols Alta.`;
   else if (fonte === 'nenhuma') aviso = 'Sem amostra para calcular justa e mínima.';
   const fmtD = (d) => (d ? String(d).split('-').reverse().join('/') : '?');
@@ -1446,12 +1447,12 @@ function htmlFicha(j) {
     <div style="font-size:11px;color:#9a9a96;margin:14px 0 6px;font-weight:700;">Meu perfil × Base geral · digite a odd do corretor</div>
     <table>
       <colgroup><col style="width:22%"><col style="width:12%"><col style="width:12%"><col style="width:9%"><col style="width:10%"><col style="width:14%"><col style="width:21%"></colgroup>
-      <tr><th>Mercado</th><th>${fonte === 'semfaixa' ? 'Perfil sem faixa' : 'Meu perfil'}<br>(${nPerfil} jogos)</th><th>Base geral<br>(${nBase.toLocaleString('pt-BR')} jogos)</th><th>Justa</th><th>Mínima</th><th>Odd corretor</th><th>Veredito</th></tr>
+      <tr><th>Mercado</th><th>${fonte === 'semfaixa' ? 'Perfil faixas vizinhas' : 'Meu perfil'}<br>(${nPerfil} jogos)</th><th>Base geral<br>(${nBase.toLocaleString('pt-BR')} jogos)</th><th>Justa</th><th>Mínima</th><th>Odd corretor</th><th>Veredito</th></tr>
       ${linhas}
     </table>
     ${aviso ? `<div style="font-size:12px;color:#d29922;margin-top:8px;">${aviso}</div>` : ''}
     <div style="font-size:11px;color:#9a9a96;margin-top:8px;line-height:1.5;">
-      <b>Meu perfil:</b> jogos encerrados do histórico com Favorito ${escapeHtml(nf)}, Gols ${escapeHtml(ng)}, ${ladoTxt} e odd do favorito entre ${faixa}. Justa e mínima (justa × 1,05) saem daqui quando há ao menos ${AMOSTRA_MIN_FICHA} jogos; senão, do perfil sem a faixa de odd, e por último da Base geral.<br>
+      <b>Meu perfil:</b> jogos encerrados do histórico com Favorito ${escapeHtml(nf)}, Gols ${escapeHtml(ng)}, ${ladoTxt} e odd do favorito entre ${faixa}. Justa e mínima (justa × 1,05) saem daqui quando há ao menos ${AMOSTRA_MIN_FICHA} jogos; senão, do perfil com as faixas de odd vizinhas, e por último da Base geral (que respeita a faixa).<br>
       <b>Base geral:</b> ${bg.total ? bg.total.toLocaleString('pt-BR') : 0} jogos (${fmtD(per[0])} a ${fmtD(per[1])}) com ${ladoTxt} na mesma faixa de odd, sem olhar a confiabilidade.<br>
       A odd que você digitar é salva (por jogo e mercado, com a hora).
     </div>`;
@@ -1550,7 +1551,7 @@ app.get('/ficha-lista', checarSenha, (req, res) => {
   const un = (x) => (x > 0 ? '+' : '') + x.toFixed(2).replace('.', ',') + 'u';
   const cor = { green: '#3fb950', red: '#f85149', anulada: '#9a9a96', pendente: '#d29922' };
   const rot = { green: 'GREEN', red: 'RED', anulada: 'ANULADA', pendente: 'em andamento / sem resultado' };
-  const fonteTxt = { perfil: 'perfil', semfaixa: 'perfil s/ faixa', base: 'base' };
+  const fonteTxt = { perfil: 'perfil', semfaixa: 'perfil faixas vizinhas (antes: sem faixa)', base: 'base' };
   const trs = linhas.map((l) => {
     const r = l.r;
     const tag = l.temValor ? '' : (l.noLimite ? ' <span style="color:#d29922;font-size:11px;">(entre justa e mínima)</span>' : ' <span style="color:#f85149;font-size:11px;">(abaixo)</span>');
