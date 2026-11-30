@@ -1017,9 +1017,72 @@ app.get('/historico', checarSenha, (req, res) => {
 // Média, com o resultado final ao lado e fundo verde quando acertou.
 //   Fundo verde Favorito = o time apontado como favorito venceu o jogo
 //   Fundo verde Gols = bateu o corte (Média→Over 1,5 · Alta→Over 2,5)
+
+// 30/11 — Histórico de confiabilidade: movimento da odd do Over 2,5 pré-jogo
+// (abertura, mínima, máxima e fechamento), calculado das capturas já gravadas
+// em odds_historico.jsonl (a cada ~30 min, desde 31/10).
+let _capHistCache = { t: 0, mapa: null };
+function capturasHistorico() {
+  if (_capHistCache.mapa && Date.now() - _capHistCache.t < 120000) return _capHistCache.mapa;
+  let mapa;
+  try { mapa = oddsStore.capturasPorJogo('2026-10-31T00:00:00.000Z'); }
+  catch (err) { console.error('[historico-confiabilidade] Falha ao ler odds:', err.message); mapa = new Map(); }
+  _capHistCache = { t: Date.now(), mapa };
+  return mapa;
+}
+
+function f2(v) { return v == null ? '-' : Number(v).toFixed(2).replace('.', ','); }
+
+function movimentoOver25(j, capturas) {
+  const lista = (capturas.get(`id:${j.id}`) || []).filter((o) => o.over_25_back != null);
+  if (!lista.length) return '<small style="color:#666;">sem odd</small>';
+  const ini = inicioDoJogoUTC(j);
+  const jaComecou = ini != null && Date.now() >= ini;
+  // até 5 min depois do início = ainda é odd pré-jogo
+  const pre = ini == null ? lista : lista.filter((o) => new Date(o.capturado_em).getTime() <= ini + 5 * 60000);
+  const base = pre.length ? pre : lista;
+  const odds = base.map((o) => o.over_25_back);
+  const abertura = odds[0];
+  const ultima = odds[odds.length - 1];
+  const min = Math.min(...odds);
+  const max = Math.max(...odds);
+  const varPct = abertura ? ((ultima - abertura) / abertura) * 100 : 0;
+  let seta = '<span style="color:#9a9a96;">▬ 0%</span>';
+  if (varPct >= 3) seta = `<span style="color:#f85149;">▲ ${Math.round(varPct)}%</span>`;
+  else if (varPct <= -3) seta = `<span style="color:#3fb950;">▼ ${Math.round(Math.abs(varPct))}%</span>`;
+  return `<b>${f2(ultima)}</b> <small style="color:#9a9a96;">${jaComecou ? 'fech.' : 'agora'}</small> ${seta}` +
+    `<br><small style="color:#9a9a96;">abriu ${f2(abertura)} · mín ${f2(min)} · máx ${f2(max)}</small>` +
+    `<br><small style="color:#666;">${base.length} capturas · últ. ${horaCaptura(base[base.length - 1])}</small>`;
+}
+
+function bttsHistorico(j, capturas) {
+  const lista = (capturas.get(`id:${j.id}`) || []).filter((o) => o.btts_yes_back != null);
+  if (!lista.length) return '<small style="color:#666;">sem odd</small>';
+  const ini = inicioDoJogoUTC(j);
+  const pre = ini == null ? lista : lista.filter((o) => new Date(o.capturado_em).getTime() <= ini + 5 * 60000);
+  const base = pre.length ? pre : lista;
+  const ult = base[base.length - 1].btts_yes_back;
+  const justa = oddJusta(j.calculo && j.calculo.gols && j.calculo.gols.btts);
+  return `<b>${f2(ult)}</b>` + (justa != null ? `<br><small style="color:#9a9a96;">justa ${f2(justa)}</small>` : '');
+}
+
+function h2hHistorico(j) {
+  const h = j.calculo && j.calculo.h2h;
+  if (!h) return '<small style="color:#666;">sem H2H</small>';
+  const n = (j.calculo.tendencia && j.calculo.tendencia.nH2H) || (h.mandanteV + h.empates + h.mandanteD);
+  return `${h.mandanteV}V-${h.empates}E-${h.mandanteD}D<br><small style="color:#9a9a96;">média ${Number(h.mediaGols).toFixed(1).replace('.', ',')}${n ? ` (${n})` : ''}</small>`;
+}
+
+function resultadoHistorico(rf) {
+  if (!rf || rf.golsCasa == null || rf.golsFora == null) return '⏳ aguardando';
+  const ht = rf.htCasa != null && rf.htFora != null ? `HT ${rf.htCasa}x${rf.htFora}<br>` : '';
+  return `${ht}FT ${rf.golsCasa}x${rf.golsFora}`;
+}
+
 app.get('/historico-confiabilidade', checarSenha, (req, res) => {
   const filtroData = (req.query.data || '').trim();
   const filtroTime = (req.query.time || '').trim().toLowerCase();
+  const capturasHist = capturasHistorico();
 
   let jogos = store.getAllGames().filter((j) => {
     if (!j.calculado || !j.calculo) return false;
@@ -1071,16 +1134,17 @@ app.get('/historico-confiabilidade', checarSenha, (req, res) => {
         golsTexto += bateu ? ` ✓ (Over${alvo === 3 ? '2,5' : '1,5'})` : ` ✗`;
       }
 
-      const resultadoTxto = rf ? `${rf.golsCasa}x${rf.golsFora}` : '⏳ aguardando';
-
       return `
         <tr>
-          <td>${dataJogo} ${j.hora || ''}</td>
+          <td>${dataJogo}<br><small style="color:#9a9a96;">${j.hora || ''}</small></td>
           <td>${j.pais || ''} — ${j.campeonato || ''}</td>
-          <td>${j.mandante} x ${j.visitante}</td>
+          <td>${j.mandante} x ${j.visitante}<br><small style="color:#9a9a96;">${j.odd_casa} / ${j.odd_empate} / ${j.odd_fora}</small></td>
           <td style="${favEstilo}">${favTexto}</td>
           <td style="${golsEstilo}">${golsTexto}</td>
-          <td>${resultadoTxto}</td>
+          <td style="font-size:12px;line-height:1.5;">${movimentoOver25(j, capturasHist)}</td>
+          <td style="font-size:12px;line-height:1.5;">${bttsHistorico(j, capturasHist)}</td>
+          <td style="font-size:12px;line-height:1.5;">${h2hHistorico(j)}</td>
+          <td style="font-size:12px;line-height:1.5;">${resultadoHistorico(rf)}</td>
         </tr>`;
     })
     .join('');
@@ -1103,7 +1167,7 @@ app.get('/historico-confiabilidade', checarSenha, (req, res) => {
     <body>
       <p><a href="/?senha=${req.query.senha}">← Voltar pra hoje</a></p>
       <h2>📊 FUTATS — Histórico de Confiabilidade (${jogos.length})</h2>
-      <p style="color:#9a9a96;font-size:12px;">Cálculo local (grátis) — favorito e/ou gols em Média/Alta. Fundo verde = acertou, fundo vermelho = errou, sem fundo = ainda sem resultado.</p>
+      <p style="color:#9a9a96;font-size:12px;">Cálculo local (grátis) — favorito e/ou gols em Média/Alta. Fundo verde = acertou, fundo vermelho = errou, sem fundo = ainda sem resultado. Over 2,5: ▼ verde = odd caiu desde a abertura, ▲ vermelho = subiu (notícia/escalação). Odds capturadas desde 31/10.</p>
       <form class="filtros" method="GET" action="/historico-confiabilidade">
         <input type="hidden" name="senha" value="${req.query.senha}" />
         <input type="date" name="data" value="${escapeHtml(filtroData)}" />
@@ -1112,7 +1176,7 @@ app.get('/historico-confiabilidade', checarSenha, (req, res) => {
         ${filtroData || filtroTime ? `<a href="/historico-confiabilidade?senha=${req.query.senha}" style="margin-left:8px;">Limpar filtro</a>` : ''}
       </form>
       <table>
-        <tr><th>Data / Hora</th><th>Liga</th><th>Jogo</th><th>Favorito</th><th>Gols</th><th>Resultado Final</th></tr>
+        <tr><th>Data / Hora</th><th>Liga</th><th>Jogo e odds 1x2</th><th>Favorito</th><th>Gols</th><th>Over 2,5 pré-jogo</th><th>BTTS</th><th>H2H</th><th>Resultado</th></tr>
         ${linhas}
       </table>
     </body>
