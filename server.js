@@ -2326,6 +2326,20 @@ async function buscarPreJogo() {
   }
 }
 
+// 30/11 — odd 1X2 de fechamento: pega o 1X2 do jogo quando ele aparece ao vivo (até o min 2, 0x0).
+// Se o servidor só viu o jogo depois disso, a odd já é ao vivo e não serve (fica null).
+function capturarOddsFech(jogo) {
+  try {
+    const m = parseInt(jogo.tempo);
+    if (!(m <= 2)) return null;
+    if (Number(jogo.gols_casa) !== 0 || Number(jogo.gols_fora) !== 0) return null;
+    const n = (x) => { const v = parseFloat(x); return isFinite(v) ? v : null; };
+    const c = n(jogo.odd_atual_casa), e = n(jogo.odd_atual_empate), f = n(jogo.odd_atual_fora);
+    if (c == null || f == null || c < 1.01 || f < 1.01) return null;
+    return { c, e, f, min: m, ts: Date.now() };
+  } catch (_) { return null; }
+}
+
 async function monitorarLive() {
   try {
     const rLive   = await futatsGet('api-games-live');
@@ -2361,6 +2375,7 @@ async function monitorarLive() {
           ultimaVez: agora, encerrado: false,
           msgIds: {},
           ultimoPlacar: null,
+          oddsFech: capturarOddsFech(jogo), // 30/11 — 1X2 na hora em que o jogo entra ao vivo (≈ fechamento)
         };
       }
       const estado = estadoLive[jogoId];
@@ -2495,6 +2510,7 @@ function arquivarJogosEncerrados() {
       htPlacar: estado.htPlacar || null,
       ultimoPlacar: estado.ultimoPlacar || null,
       encerradoEm,
+      oddsFech: estado.oddsFech || null,
     });
     delete estadoLive[jogoId];
     arquivados++;
@@ -4498,7 +4514,7 @@ function estatsHTML(jogo) {
 // ── • Cartão: estratégias com o minuto do alerta, indicadores e, no   ──
 // ──   rodapé, odds de mercado x justa da calculadora (sem régua).     ──
 // ════════════════════════════════════════════════════════════════
-const OBS_FILTROS_NOVOS = ['tres_fa', 'tres_menor', 'tres_maior', 'combo', 'clau', 'bot', 'nome'];
+const OBS_FILTROS_NOVOS = ['ficha', 'tres_fa', 'tres_menor', 'tres_maior', 'combo', 'clau', 'bot', 'nome'];
 const OBS_PRE_LISTAS = ['fav', 'o25', 's1', 's3', 's4', 's5', 's6', 'na', 'nb', 'mult'];
 const OBS_STRAT_BOT = ['gol_no_final', 'over05_ht', 'over15_ht', 'over15_ia', 'ambas_marcam', 'lay_0x1_ia', 'lay_1x0_ia', 'lay_gol_visit', 'lay_gol_mand'];
 
@@ -4506,6 +4522,7 @@ function tagsObs(jogo, estado, hoje) {
   const t = [];
   const al = estado.alertasObs || [];
   const tem = (k) => al.some(a => a.key === k);
+  if (fichaDoJogo(jogo).length) t.push('ficha'); // 30/11 — passou na ficha do prelive
   if (tem('tres_ind_fa')) t.push('tres_fa');
   if (tem('tres_ind')) t.push('tres_menor');
   const ti = estado.tresInd;
@@ -4544,6 +4561,98 @@ function preJogoRodapeHTML(estado) {
   if (!partes.length) return '';
   const marcas = [p.regraA ? 'Regra A' : '', p.btts || ''].filter(Boolean);
   return `<div style="margin-top:8px;background:#101012;border-radius:8px;padding:6px 10px;font-size:12px;color:#c9d1d9;">Pré-jogo · mercado e calculadora: ${partes.join(' · ')}${marcas.length ? ` · <b style="color:#7ee2b8;">${marcas.join(' · ')}</b>` : ''}</div>`;
+}
+
+// ── 30/11 — FICHA: entradas do prelive que passaram (odd salva >= mínima). Vêm de /interno/jogos-do-dia (campo "ficha") ──
+const FICHA_NOMES = { vence: 'Favorito vence', dc: 'Dupla chance', dnb: 'Empate-anula', o15: 'Over 1,5', o25: 'Over 2,5', bt: 'Ambas marcam' };
+const FICHA_FONTES = { perfil: 'meu perfil', semfaixa: 'perfil faixas vizinhas', base: 'base geral' };
+function obsBate(a, b) { return a.length >= 3 && b.length >= 3 && (a === b || a.includes(b) || b.includes(a)); }
+function fichaDoJogo(jogo) {
+  const d = PRE_DIA.data;
+  if (!d || !Array.isArray(d.ficha) || !d.ficha.length || !jogo) return [];
+  const h = obsNorm(jogo.mandante), v = obsNorm(jogo.visitante);
+  return d.ficha.filter(f => obsBate(h, obsNorm(f.mandante)) && obsBate(v, obsNorm(f.visitante)));
+}
+// favorito do jogo: usa o 1X2 de fechamento (quando o servidor viu o jogo começar), senão o do prelive, senão o de abertura da API
+function favDoJogo(estado) {
+  const jg = estado.jogo || {};
+  const num = (x) => { const v = parseFloat(x); return isFinite(v) ? v : null; };
+  let c = null, f = null, fonte = null;
+  if (estado.oddsFech) { c = estado.oddsFech.c; f = estado.oddsFech.f; fonte = 'fech'; }
+  if (c == null || f == null) {
+    const d = PRE_DIA.data;
+    if (d && Array.isArray(d.jogos)) {
+      const h = obsNorm(jg.mandante), v = obsNorm(jg.visitante);
+      const j = d.jogos.find(x => obsNorm(x.mandante) === h && obsNorm(x.visitante) === v);
+      if (j && j.odd_casa != null && j.odd_fora != null) { c = j.odd_casa; f = j.odd_fora; fonte = 'pre'; }
+    }
+  }
+  if (c == null || f == null) { c = num(jg.odd_inicial_casa); f = num(jg.odd_inicial_fora); fonte = 'api'; }
+  if (c == null || f == null) return { lado: null, odd: null, fonte: null };
+  return c <= f ? { lado: 'casa', odd: c, fonte } : { lado: 'fora', odd: f, fonte };
+}
+function fichaStatusVivo(merc, jogo, favLado, final) {
+  const c = Number(jogo.gols_casa), f = Number(jogo.gols_fora);
+  const VERDE = '#7ee2b8', VERM = '#f08a85', AMAR = '#f0b429', CINZA = '#a8a8b0';
+  if (isNaN(c) || isNaN(f)) return { txt: 'sem placar', cor: CINZA };
+  const tot = c + f, plac = `${c}x${f}`;
+  const fg = favLado === 'fora' ? f : c, ug = favLado === 'fora' ? c : f;
+  const semFav = (merc === 'vence' || merc === 'dc' || merc === 'dnb') && !favLado;
+  if (semFav) return { txt: 'favorito não identificado', cor: CINZA };
+  let ok = null, anula = false, rotulo = '';
+  if (merc === 'vence') { ok = fg > ug; rotulo = fg > ug ? 'favorito ganhando' : (fg === ug ? 'favorito empatando' : 'favorito perdendo'); }
+  else if (merc === 'dc') { ok = fg >= ug; rotulo = fg >= ug ? 'favorito não perde' : 'favorito perdendo'; }
+  else if (merc === 'dnb') { if (fg === ug) anula = true; else ok = fg > ug; rotulo = fg > ug ? 'favorito ganhando' : (fg === ug ? 'empatado (anula)' : 'favorito perdendo'); }
+  else if (merc === 'o15') { ok = tot >= 2; rotulo = tot >= 2 ? 'Over 1,5 já bateu' : `faltam ${2 - tot} gol(s)`; }
+  else if (merc === 'o25') { ok = tot >= 3; rotulo = tot >= 3 ? 'Over 2,5 já bateu' : `faltam ${3 - tot} gol(s)`; }
+  else if (merc === 'bt') { ok = c >= 1 && f >= 1; rotulo = ok ? 'ambas já marcaram' : (c === 0 && f === 0 ? 'nenhum marcou' : `falta o ${c === 0 ? 'mandante' : 'visitante'} marcar`); }
+  else return { txt: plac, cor: CINZA };
+  if (final) {
+    if (anula) return { txt: `ANULADA (FT ${plac})`, cor: CINZA };
+    return ok ? { txt: `✅ GREEN (FT ${plac})`, cor: VERDE } : { txt: `❌ RED (FT ${plac})`, cor: VERM };
+  }
+  if (anula) return { txt: `🟡 ${rotulo} · ${plac}`, cor: AMAR };
+  if (ok) return { txt: `🟢 ${rotulo} · ${plac}`, cor: VERDE };
+  const gol = (merc === 'o15' || merc === 'o25' || merc === 'bt');
+  if (merc === 'vence' && fg === ug) return { txt: `🟡 ${rotulo} · ${plac}`, cor: AMAR };
+  return { txt: `${gol ? '⏳' : '🔴'} ${rotulo} · ${plac}`, cor: gol ? AMAR : VERM };
+}
+function fichaBlocoHTML(estado) {
+  const jg = estado.jogo || {};
+  const fs = fichaDoJogo(jg);
+  if (!fs.length) return '';
+  const fav = favDoJogo(estado);
+  const final = !!estado.encerrado || jg.tempo === 'Encerrado';
+  const linhas = fs.map(f => {
+    const s = fichaStatusVivo(f.mercado, jg, fav.lado, final);
+    const fonte = FICHA_FONTES[f.fonte] ? ` · ${FICHA_FONTES[f.fonte]}${f.n ? ' (' + f.n + ' jogos)' : ''}` : '';
+    return `<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;padding:3px 0;"><span><b>${obsEsc(FICHA_NOMES[f.mercado] || f.mercado)}</b> · odd salva ${fmtO(f.odd)} · mínima ${fmtO(f.minima)}<span class="ms-muted ms-small">${obsEsc(fonte)}</span></span><span style="color:${s.cor};font-weight:600;">${obsEsc(s.txt)}</span></div>`;
+  }).join('');
+  const extras = [];
+  // odd do favorito mudou desde a ficha? (só dá pra dizer quando o servidor viu o jogo começar)
+  if (estado.oddsFech && fav.odd != null) {
+    const base = fs.map(f => f.odd_fav).find(x => x != null);
+    if (base != null && Math.abs(fav.odd - base) / base > 0.10) {
+      extras.push(`<span style="color:#f0b429;">⚠ odd do favorito mudou: ficha ${fmtO(base)} → começo do jogo ${fmtO(fav.odd)} (o valor da ficha pode não valer mais)</span>`);
+    }
+  }
+  const vm = jg.stats_live && jg.stats_live.total && jg.stats_live.total.cartoes_vermelhos;
+  if (vm) {
+    const vc = parseInt(vm.casa) || 0, vf = parseInt(vm.fora) || 0;
+    if (vc || vf) extras.push(`<span style="color:#f08a85;">🟥 expulsão: ${vc ? 'mandante ' + vc : ''}${vc && vf ? ' · ' : ''}${vf ? 'visitante ' + vf : ''}</span>`);
+  }
+  return `<div style="margin:8px 0;background:#0e1f19;border:1px solid #1f5c46;border-radius:8px;padding:8px 10px;"><div style="font-size:12px;font-weight:700;color:#7ee2b8;margin-bottom:4px;">📋 Passou na ficha de manhã</div>${linhas}${extras.length ? `<div style="font-size:12px;margin-top:4px;">${extras.join('<br>')}</div>` : ''}</div>`;
+}
+
+// 30/11 — regra do Under (vem do prelive no campo "under" de /interno/jogos-do-dia): jogo de Under = gols não valem
+function underAvisoHTML(estado) {
+  const d = PRE_DIA.data, jg = estado.jogo || {};
+  if (!d || !Array.isArray(d.jogos)) return '';
+  const h = obsNorm(jg.mandante), v = obsNorm(jg.visitante);
+  const j = d.jogos.find(x => x.under && x.under.ativa && obsBate(h, obsNorm(x.mandante)) && obsBate(v, obsNorm(x.visitante)));
+  if (!j) return '';
+  const u = j.under;
+  return `<div style="margin:8px 0;background:#3a1b1b;border:1px solid #8a2c2c;border-radius:8px;padding:6px 10px;font-size:12px;color:#ffd7d4;">🚫 <b>Jogo de Under</b> (favorito ${fmtO(u.fav)} · Over 2,5 ${fmtO(u.o25)} · H2H ${String(u.h2h).replace('.', ',')} gols) — gols não valem, mesmo com odd alta</div>`;
 }
 
 function montaCardObs(item, hoje) {
@@ -4598,6 +4707,7 @@ function montaCardObs(item, hoje) {
         <p class="ms-jogo-nome">${nomesComOdd(jogo)}${chipTendenciaHTML(estado)}${chipCalculadoHTML(estado)}</p>
         <p class="ms-muted ms-small">${tempoTxt} &middot; placar ${jogo.gols_casa}x${jogo.gols_fora}</p>
       </div>
+      ${underAvisoHTML(estado)}${fichaBlocoHTML(estado)}
       ${alertas.map(a => alertaBlocoHTML(a, curMin)).join('')}
       ${estrategiasChipsHTML(jogo, estado, hoje)}${tagHTML}
       ${eventosHTML}
@@ -4654,12 +4764,21 @@ const obsNorm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').
 function obsLinhasPre() {
   const d = PRE_DIA.data;
   if (!d) return null;
-  const vivos = {};
-  for (const e of Object.values(estadoLive)) if (e && e.jogo) vivos[obsNorm(e.jogo.mandante) + '|' + obsNorm(e.jogo.visitante)] = e;
+  const vivos = {}, vivosId = {};
+  for (const [idV, e] of Object.entries(estadoLive)) if (e && e.jogo) { const kv = obsNorm(e.jogo.mandante) + '|' + obsNorm(e.jogo.visitante); vivos[kv] = e; vivosId[kv] = idV; }
   return d.jogos.map(j => {
-    const fav = (j.odd_casa != null && j.odd_fora != null) ? Math.min(j.odd_casa, j.odd_fora) : null;
-    const favLado = (j.odd_casa != null && j.odd_fora != null) ? (j.odd_casa <= j.odd_fora ? 'casa' : 'fora') : null;
-    const vivo = vivos[obsNorm(j.mandante) + '|' + obsNorm(j.visitante)] || null;
+    let fav = (j.odd_casa != null && j.odd_fora != null) ? Math.min(j.odd_casa, j.odd_fora) : null;
+    let favLado = (j.odd_casa != null && j.odd_fora != null) ? (j.odd_casa <= j.odd_fora ? 'casa' : 'fora') : null;
+    const chaveV = obsNorm(j.mandante) + '|' + obsNorm(j.visitante);
+    const vivo = vivos[chaveV] || null;
+    // 30/11 — se o live viu o jogo começar, o 1X2 de fechamento manda (e avisa se mudou mais de 10%)
+    let mudou = null;
+    if (vivo && vivo.oddsFech && vivo.oddsFech.c != null && vivo.oddsFech.f != null) {
+      const fc = Math.min(vivo.oddsFech.c, vivo.oddsFech.f);
+      if (fav != null && Math.abs(fc - fav) / fav > 0.10) mudou = { de: fav, para: fc };
+      fav = fc;
+      favLado = vivo.oddsFech.c <= vivo.oddsFech.f ? 'casa' : 'fora';
+    }
     let c = null, f = null, final = false, ao = null;
     if (j.ft) { c = j.ft.c; f = j.ft.f; final = true; }
     else if (vivo && vivo.jogo) {
@@ -4670,7 +4789,7 @@ function obsLinhasPre() {
       else ao = jg.tempo === 'Intervalo' ? 'Intervalo' : (jg.tempo ? jg.tempo + "'" : '');
     }
     const nv = (x) => { const t = obsNorm(x); return t.startsWith('alta') ? 'alta' : t.startsWith('media') ? 'media' : t.startsWith('baixa') ? 'baixa' : null; };
-    return { j, fav, favLado, c, f, final, ao,
+    return { j, fav, favLado, mudou, vivoId: vivo ? vivosId[chaveV] : null, c, f, final, ao,
       cf: nv(j.conf && j.conf.favorito), cg: nv(j.conf && j.conf.gols),
       o25: j.odds && j.odds.o25 ? j.odds.o25 : null, btts: j.odds && j.odds.btts ? j.odds.btts : null };
   });
@@ -4764,6 +4883,19 @@ function obsTabelaPre(titulo, sub, cab, linhasHTML, resumo) {
     `<div style="overflow-x:auto;"><table class="obs-tbl"><tr>${cab.map(c => `<th>${c}</th>`).join('')}</tr>${linhasHTML}</table></div></div>`;
 }
 
+function obsMudouTag(r) {
+  return r && r.mudou ? ` <span style="color:#f0b429;font-size:11px;" title="1X2 do começo do jogo diferente do prelive">⚠ era ${fmtO(r.mudou.de)}</span>` : '';
+}
+
+// 30/11 — jogos dessa lista que estão ao vivo agora: cartões completos embaixo da tabela
+function obsCardsVivos(rows) {
+  const hoje = dataHoje();
+  const vis = (rows || []).filter(r => r.vivoId && estadoLive[r.vivoId] && estadoLive[r.vivoId].jogo && !r.final && r.ao != null);
+  if (!vis.length) return '';
+  return `<p class="obs-sec" style="margin:2px 0 8px;">⏱ Ao vivo agora nessa lista — ${vis.length} jogo(s)</p>` +
+    vis.map(r => montaCardObs({ jogoId: r.vivoId, jogo: estadoLive[r.vivoId].jogo, estado: estadoLive[r.vivoId] }, hoje)).join('');
+}
+
 function obsResumoStatus(sts) {
   const n = (k) => sts.filter(s => s === k).length;
   return `${n('g')} green · ${n('r')} red · ${n('v') + n('p')} pendente(s)`;
@@ -4778,18 +4910,21 @@ function obsMontaPre(pre) {
   const aTag = (r) => (r.o25.j != null && r.o25.j >= 1.49 ? '<b style="color:#7ee2b8;">sim</b>' : 'não');
   if (pre.includes('fav')) {
     const sts = [];
-    const rows = L.fav.map(r => { const res = obsResultadoPre('fav', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.fav)}</td><td>${fmt(r.o25.m)} <span class="ms-muted">(justa ${fmt(r.o25.j)})</span></td><td>${aTag(r)}</td><td>${res.html}</td></tr>`; }).join('');
+    const rows = L.fav.map(r => { const res = obsResultadoPre('fav', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.fav)}${obsMudouTag(r)}</td><td>${fmt(r.o25.m)} <span class="ms-muted">(justa ${fmt(r.o25.j)})</span></td><td>${aTag(r)}</td><td>${res.html}</td></tr>`; }).join('');
     out.push(obsTabelaPre('Favorito até 1,50 com Over 2,5 abaixo de 1,49', `${L.fav.length} jogo(s)`, ['Hora', 'Jogo', 'Favorito', 'O2,5 mercado', 'Regra A', 'Resultado'], rows, obsResumoStatus(sts)));
+    out.push(obsCardsVivos(L.fav));
   }
   if (pre.includes('o25')) {
     const sts = [];
     const rows = L.o25.map(r => { const res = obsResultadoPre('over25', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.o25.m)}</td><td>${fmt(r.o25.j)}</td><td>${aTag(r)}</td><td>${fmt(r.fav)}</td><td>${res.html}</td></tr>`; }).join('');
     out.push(obsTabelaPre('Over 2,5 de mercado abaixo de 1,49', `${L.o25.length} jogo(s) · Regra A = justa ≥ 1,49`, ['Hora', 'Jogo', 'O2,5 mercado', 'Justa', 'Regra A', 'Favorito', 'Resultado'], rows, obsResumoStatus(sts)));
+    out.push(obsCardsVivos(L.o25));
   }
   if (pre.includes('btts')) {
     const sts = [];
     const rows = L.btts.map(r => { const res = obsResultadoPre('btts', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.btts.m)}</td><td>${fmt(r.btts.j)}</td><td>${r.regra === 'C2' ? '<b style="color:#7ee2b8;">C1 e C2</b>' : 'C1'}</td><td>${fmt(r.fav)}</td><td>${res.html}</td></tr>`; }).join('');
     out.push(obsTabelaPre('BTTS pré-jogo', `${L.btts.length} jogo(s) · C1: mercado ≥ 1,90 e justa ≥ 1,90 · C2: mercado ≥ 2,00 e justa ≥ 2,10`, ['Hora', 'Jogo', 'BTTS mercado', 'Justa', 'Regra', 'Favorito', 'Resultado'], rows, obsResumoStatus(sts)));
+    out.push(obsCardsVivos(L.btts));
   }
   const dots = (r) => {
     const c = (n) => n === 'alta' ? '#7ee2b8' : n === 'media' ? '#f0b429' : n === 'baixa' ? '#f08a85' : '#5a5a62';
@@ -4803,10 +4938,11 @@ function obsMontaPre(pre) {
     const sts = [];
     const rows = lista.map(r => {
       const res = obsResultadoPre(G.tipo, r); sts.push(res.st);
-      return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.fav)} <span class="ms-muted ms-small">${r.favLado === 'casa' ? '(casa)' : r.favLado === 'fora' ? '(fora)' : ''}</span></td><td>${dots(r)}</td><td>${fmt(r.o25 ? r.o25.m : null)}</td>${comBtts ? `<td>${fmt(r.btts ? r.btts.m : null)}</td>` : ''}<td><b>${G.min(r)}</b></td><td>${res.html}</td></tr>`;
+      return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.fav)} <span class="ms-muted ms-small">${r.favLado === 'casa' ? '(casa)' : r.favLado === 'fora' ? '(fora)' : ''}</span>${obsMudouTag(r)}</td><td>${dots(r)}</td><td>${fmt(r.o25 ? r.o25.m : null)}</td>${comBtts ? `<td>${fmt(r.btts ? r.btts.m : null)}</td>` : ''}<td><b>${G.min(r)}</b></td><td>${res.html}</td></tr>`;
     }).join('');
     const cab = ['Hora', 'Jogo', 'Favorito', 'Conf.', 'O2,5 mercado'].concat(comBtts ? ['BTTS mercado'] : []).concat(['Mínima', 'Resultado']);
     out.push(obsTabelaPre(`${G.nome} — ${G.titulo}`, `${lista.length} jogo(s) · ${G.mercado}`, cab, rows, obsResumoStatus(sts)));
+    out.push(obsCardsVivos(lista));
   }
   if (pre.includes('mult')) out.push(obsMontaMultiplas(L));
   return out.join('');
@@ -4877,8 +5013,14 @@ function montarObservador(sel, pre) {
   const L = obsListasPre();
   const preCounts = { fav: L ? L.fav.length : null, o25: L ? L.o25.length : null, mult: parseMultiplas(lerMultiplasDia().texto).length };
   for (const k of Object.keys(OBS_GRUPOS)) preCounts[k] = L ? L.grupos[k].length : null;
+  const aoVivo = (rows) => (rows || []).filter(r => r.vivoId && !r.final && r.ao != null).length;
+  const preLive = {};
+  if (L) {
+    preLive.fav = aoVivo(L.fav); preLive.o25 = aoVivo(L.o25);
+    for (const k of Object.keys(OBS_GRUPOS)) preLive[k] = aoVivo(L.grupos[k]);
+  }
   return {
-    counts, preCounts, pre: obsMontaPre(pre), jogos, hora: horaBRT(),
+    counts, preCounts, preLive, pre: obsMontaPre(pre), jogos, hora: horaBRT(),
     titulo: `🔍 Observador — ${ativos.length} jogo(s) ao vivo · não manda nada, só pra acompanhar`,
   };
 }
@@ -4911,11 +5053,11 @@ const OBS_CSS = `
 const OBS_JS = `<script>
 (function(){
   var KF='futats_obs_filtros2', KS='futats_obs_estado', KP='futats_obs_pre', KA='futats_obs_ativos';
-  var CH=[['tres_fa','3 indicadores com estratégia'],['tres_menor','3 indicadores fav < 1,60'],['tres_maior','3 indicadores fav > 1,60'],['combo','Combo forte'],['clau','Back favorito Claudinho'],['bot','Estratégias do Bot'],['nome','Estratégias com nome']];
+  var CH=[['ficha','\u{1F4CB} Passaram na ficha'],['tres_fa','3 indicadores com estratégia'],['tres_menor','3 indicadores fav < 1,60'],['tres_maior','3 indicadores fav > 1,60'],['combo','Combo forte'],['clau','Back favorito Claudinho'],['bot','Estratégias do Bot'],['nome','Estratégias com nome']];
   var PR=[['fav','Favoritos'],['o25','Over 2,5 < 1,49'],['s1','Fav < 1,30 + Over 2,5 < 1,49'],['s3','Fav \u{1F7E1} + Gols \u{1F7E1}'],['s4','Fav \u{1F7E2}'],['s5','Fav \u{1F7E2} + Gols \u{1F7E2}'],['s6','Over 2,5 e BTTS < 1,49'],['na','Recorte: fav + Over 2,5'],['nb','Recorte: fav + ambas marcam'],['mult','Múltiplas']];
   function ld(k,d){try{var v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}}
   function sv(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
-  var F=ld(KF,{}), ST=ld(KS,{}), P=ld(KP,{}), SA=ld(KA,false), counts={}, pc={};
+  var F=ld(KF,{}), ST=ld(KS,{}), P=ld(KP,{}), SA=ld(KA,false), counts={}, pc={}, pl={};
   function chips(){
     var h='';
     for(var i=0;i<CH.length;i++){
@@ -4930,7 +5072,8 @@ const OBS_JS = `<script>
     var h='';
     for(var i=0;i<PR.length;i++){
       var k=PR[i][0], on=P[k]?1:0, n=pc[k];
-      h+='<button class="obs-chip pre'+(on?' on':'')+'" data-act="p" data-p="'+k+'">'+PR[i][1]+'<span class="obs-n">'+(n==null?'–':n)+'</span></button>';
+      var lv=pl[k]||0;
+      h+='<button class="obs-chip pre'+(on?' on':'')+'" data-act="p" data-p="'+k+'">'+PR[i][1]+'<span class="obs-n">'+(n==null?'–':n)+'</span>'+(lv?'<span class="obs-n" style="background:#0f6e56;" title="jogos ao vivo agora">\u23F1 '+lv+'</span>':'')+'</button>';
     }
     document.getElementById('obs-pres').innerHTML=h;
   }
@@ -4953,7 +5096,7 @@ const OBS_JS = `<script>
       if(!editando) document.getElementById('obs-pre').innerHTML=d.pre||'';
       document.getElementById('obs-jogos').innerHTML=d.jogos;
       document.getElementById('obs-cnt').textContent=d.titulo;
-      counts=d.counts||{}; pc=d.preCounts||{}; chips(); pres(); aplica();
+      counts=d.counts||{}; pc=d.preCounts||{}; pl=d.preLive||{}; chips(); pres(); aplica();
       document.getElementById('obs-upd').textContent='Atualizado às '+d.hora+' · próxima atualização em 30s';
     }).catch(function(){ document.getElementById('obs-upd').textContent='Falha ao atualizar — tentando de novo em 30s'; });
   }
@@ -5573,7 +5716,7 @@ app.get('/buscar-agora', async (req, res) => {
 });
 
 app.listen(PORT, async () => {
-  console.log(`FUTATS Server v98 na porta ${PORT}`);
+  console.log(`FUTATS Server v99 na porta ${PORT}`);
 
   await buscarPreJogo();
 
@@ -5588,7 +5731,9 @@ app.listen(PORT, async () => {
   agendarHoraBRT(0,  0, enviarResumoECard);
 
   await sendTelegram(
-    '🚀 <b>FUTATS Server v98 iniciado!</b>\n' +
+    '🚀 <b>FUTATS Server v99 iniciado!</b>\n' +
+    '🚫 v99: aviso "Jogo de Under" no card (favorito > 2,00 + Over 2,5 > 2,01 + H2H < 2,4).\n' +
+    '📋 v99: observador — filtro "Passaram na ficha" + etiqueta no jogo, ⏱ nos botões das listas com os jogos ao vivo embaixo, 1X2 de fechamento (aviso se o favorito mudou mais de 10%). Alertas do Telegram não mudam.\n' +
     '🧪 v98: alerta de VALIDAÇÃO aos 20\' (azarão com indicador, favorito sem, odd do favorito > 2, só 0x0 ou azarão na frente) — só no grupo de validação.\n' +
     '🔧 v97: corrige o observador (o filtro Combo forte voltou a pegar os combos que entram no card). Resto igual à v96.\n' +
     '🆕 ✂️ Menos alertas: toda estratégia (bot e com nome) só alerta até o min 25 · saem do Telegram: Ambas Marcam, Ambas Marcam xG, Felipe Over 1.5, Lay Goleada Mandante/Visitante, Over 1.5 do bot, Reforço Caso B e 3 Indicadores + estratégia (fav acima de 1,6)\n' +
