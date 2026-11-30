@@ -66,12 +66,19 @@ const ODD_MIN_MULTIPLA = 1.30;
 const ODD_MIN_HT = 1.30;
 const ODD_MIN_O25 = 1.70;
 
+// 30/11 — cache curto (20s): a lista do dia, a ficha e a regra do Under chamam isso várias vezes por minuto
+// e cada chamada relia o arquivo de odds inteiro.
+let _cacheOdds = { ts: 0, mapa: null };
 function carregarOdds() {
+  const agora = Date.now();
+  if (_cacheOdds.mapa && agora - _cacheOdds.ts < 20000) return _cacheOdds.mapa;
   try {
-    return oddsStore.ultimasOddsPorJogo();
+    const mapa = oddsStore.ultimasOddsPorJogo();
+    _cacheOdds = { ts: agora, mapa };
+    return mapa;
   } catch (err) {
     console.error('[index] Falha ao ler odds:', err.message);
-    return new Map();
+    return _cacheOdds.mapa || new Map();
   }
 }
 
