@@ -1348,10 +1348,11 @@ function txtFaixa(i) {
 }
 function pct1(x) { return (x * 100).toFixed(1).replace('.', ',') + '%'; }
 
-function resFav(g) {
+function resFav(g, ladoFixo) {
   const rf = g.resultado_final;
   if (!rf || rf.golsCasa == null || rf.golsFora == null) return null;
-  const lado = ladoFavorito(g);
+  // 30/11 — ladoFixo = lado do favorito NA HORA em que a odd foi salva na Ficha (as odds 1X2 do jogo mudam e o favorito pode virar)
+  const lado = ladoFixo === 'casa' || ladoFixo === 'fora' ? ladoFixo : ladoFavorito(g);
   if (!lado) return null;
   const fg = lado === 'casa' ? rf.golsCasa : rf.golsFora;
   const ug = lado === 'casa' ? rf.golsFora : rf.golsCasa;
@@ -1550,6 +1551,7 @@ app.post('/ficha-odds/:id', checarSenha, (req, res) => {
     visitante: j.visitante,
     campeonato: j.campeonato,
     odd_fav: oddFavorito(j),
+    lado_fav: ladoFavorito(j), // 30/11 — favorito na hora de salvar (casa/fora): o resultado usa esse lado
     mercado: b.mercado,
     odd,
     justa_perfil: justa > 0 ? justa : null,
@@ -1566,8 +1568,8 @@ app.post('/ficha-odds/:id', checarSenha, (req, res) => {
 // Pega a última odd salva por jogo+mercado na Ficha, mantém as que estavam
 // ACIMA DA MÍNIMA na hora de salvar e cruza com o resultado quando o jogo acaba.
 const NOMES_MERCADO = { vence: 'Favorito vence', dc: 'Dupla chance', dnb: 'Empate-anula', o15: 'Over 1,5', o25: 'Over 2,5', bt: 'Ambas marcam' };
-function resultadoEntrada(g, mercado, odd) {
-  const r = g && resFav(g);
+function resultadoEntrada(g, mercado, odd, ladoSalvo) {
+  const r = g && resFav(g, ladoSalvo);
   if (!r) return { st: 'pendente', un: null };
   let ok = null, anula = false;
   if (mercado === 'vence') ok = r.fg > r.ug;
@@ -1601,7 +1603,7 @@ app.get('/ficha-lista', checarSenha, (req, res) => {
     const temValor = !bloqUnder && r.minima_perfil > 0 && r.odd >= r.minima_perfil;
     const noLimite = !bloqUnder && !temValor && r.justa_perfil > 0 && r.odd >= r.justa_perfil;
     if (!todas && !temValor) continue;
-    linhas.push({ r, g, temValor, noLimite, bloqUnder, res: resultadoEntrada(g, r.mercado, r.odd) });
+    linhas.push({ r, g, temValor, noLimite, bloqUnder, res: resultadoEntrada(g, r.mercado, r.odd, r.lado_fav) });
   }
   linhas.sort((a, b) => String(a.r.hora || '').localeCompare(String(b.r.hora || '')) || String(a.r.mandante).localeCompare(String(b.r.mandante)));
 
