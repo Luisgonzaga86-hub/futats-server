@@ -10,6 +10,7 @@ const futatsClient = require('./futatsClient');
 const oddsStore = require('./oddsStore');
 const oddsVista = require('./oddsVista');
 const fichaOdds = require('./fichaOdds'); // 30/11 — odds digitadas na Ficha do jogo
+const odds1x2 = require('./odds1x2'); // 30/11 — histórico do 1X2 (abertura → agora)
 const fs = require('fs');
 const path = require('path');
 const oddsAno = require('./oddsAno'); // 21/11 — baixa as odds do ano (Over 2,5 e BTTS) à noite
@@ -361,6 +362,20 @@ function jogosPorId() {
   return m;
 }
 
+// 30/11 — variação do favorito no 1X2 (abertura → agora), igual à seta do Over 2,5.
+// Só aparece quando há 2+ registros. ▼ verde = favorito encurtou (mais confiança), ▲ vermelho = alongou (notícia/escalação).
+function txtMov1x2(j, mapa) {
+  const m = odds1x2.movFavorito(j.id, mapa);
+  if (!m) return '';
+  const pct = Math.round(Math.abs(m.pct));
+  const f = (v) => Number(v).toFixed(2);
+  let seta = '<span style="color:#9a9a96;">▬ 0%</span>';
+  if (m.pct >= 3) seta = `<span style="color:#f85149;">▲ ${pct}%</span>`;
+  else if (m.pct <= -3) seta = `<span style="color:#3fb950;">▼ ${pct}%</span>`;
+  const virou = m.virou ? ' <span style="color:#f0b429;">⚠ favorito virou</span>' : '';
+  return `<br><small style="color:#9a9a96;">fav ${f(m.agora)} ${seta} · abriu ${f(m.abertura)}${virou}</small>`;
+}
+
 // 29/11 — odds 1X2 de cada time entre parênteses ao lado do nome (sugestão de múltipla e tendência de gols)
 function oddTxt(v) {
   const n = parseFloat(v);
@@ -437,12 +452,14 @@ function celulaOddVista(j, o) {
 // Página principal: lista só os jogos de HOJE
 app.get('/', checarSenha, (req, res) => {
   const hoje = hojeBrasilia();
-  const jogos = store
-    .getAllGames()
+  const todosJogos = store.getAllGames();
+  try { odds1x2.snapshot(todosJogos.filter((j) => j.data && j.data.slice(0, 10) >= hoje)); } catch (_) {} // 30/11 — grava o 1X2 se mudou
+  const jogos = todosJogos
     .filter((j) => j.data && j.data.slice(0, 10) === hoje)
     .sort((a, b) => a.hora.localeCompare(b.hora));
 
   const mapaOddsPagina = carregarOdds();
+  const mapaMov1x2 = odds1x2.historicoPorJogo();
   const contGrupos = {};
   const linhas = jogos
     .map((j) => {
@@ -476,7 +493,7 @@ app.get('/', checarSenha, (req, res) => {
           <td>${j.hora}</td>
           <td>${j.pais} — ${j.campeonato}</td>
           <td>${j.mandante} x ${j.visitante} ${botaoFicha(j)}${tagsGrupo}</td>
-          <td>${j.odd_casa} / ${j.odd_empate} / ${j.odd_fora}</td>
+          <td>${j.odd_casa} / ${j.odd_empate} / ${j.odd_fora}${txtMov1x2(j, mapaMov1x2)}</td>
           <td style="font-size:12px;line-height:1.6;">${htmlCalcH2H(j)}</td>
           <td style="font-size:12px;line-height:1.5;">${htmlOddsMercado(j, oddsDoJogo(mapaOddsPagina, j))}</td>
           <td>${j.selecao_ia || '-'}</td>
@@ -827,6 +844,8 @@ app.get('/interno/jogos-do-dia', checarTokenInterno, (req, res) => {
       return { m: num(real), j: justa != null ? Number(justa.toFixed(2)) : null };
     };
     const todosHoje = store.getAllGames();
+    odds1x2.snapshot(todosHoje.filter((j) => j.data && j.data.slice(0, 10) >= hoje)); // 30/11 — grava o 1X2 se mudou (hoje e dias seguintes)
+    const mapaMov = odds1x2.historicoPorJogo();
     const jogos = todosHoje
       .filter((j) => j.data && j.data.slice(0, 10) === hoje)
       .sort((a, b) => (a.hora || '').localeCompare(b.hora || ''))
@@ -862,6 +881,7 @@ app.get('/interno/jogos-do-dia', checarTokenInterno, (req, res) => {
           },
           ft: r ? { c: r.golsCasa, f: r.golsFora, htc: r.htCasa != null ? r.htCasa : null, htf: r.htFora != null ? r.htFora : null } : null,
           under: ur.ativa ? { ativa: true, fav: ur.fo, o25: ur.o25, h2h: ur.med, n: ur.n } : null, // 30/11 — regra do Under
+          mov1x2: (() => { const m = odds1x2.movFavorito(j.id, mapaMov); return m ? { abertura: m.abertura, agora: m.agora, pct: Math.round(m.pct * 10) / 10, virou: m.virou, n: m.n } : null; })(), // 30/11 — fav abertura → agora
         };
       });
     // 30/11 — entradas da Ficha que passaram (odd salva >= mínima): o observador do live marca esses jogos.
@@ -1500,7 +1520,7 @@ function htmlFicha(j) {
 
   return `
     <div style="font-size:16px;font-weight:700;">${escapeHtml(j.mandante)} x ${escapeHtml(j.visitante)}</div>
-    <div style="font-size:12px;color:#9a9a96;">${escapeHtml(j.pais || '')} — ${escapeHtml(j.campeonato || '')} · ${j.data ? String(j.data).slice(8, 10) + '/' + String(j.data).slice(5, 7) : ''} ${escapeHtml(j.hora || '')} · odds ${oddTxt(j.odd_casa)} / ${oddTxt(j.odd_empate)} / ${oddTxt(j.odd_fora)}</div>
+    <div style="font-size:12px;color:#9a9a96;">${escapeHtml(j.pais || '')} — ${escapeHtml(j.campeonato || '')} · ${j.data ? String(j.data).slice(8, 10) + '/' + String(j.data).slice(5, 7) : ''} ${escapeHtml(j.hora || '')} · odds ${oddTxt(j.odd_casa)} / ${oddTxt(j.odd_empate)} / ${oddTxt(j.odd_fora)}${txtMov1x2(j)}</div>
     ${under.ativa ? `<div style="margin:10px 0;background:#3a1b1b;border:1px solid #8a2c2c;border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.5;color:#ffd7d4;">🚫 <b>JOGO DE UNDER</b> — favorito ${f2(under.fo)}, Over 2,5 de mercado ${f2(under.o25)}, H2H médio ${fmtMedia(under.med)} gols (${under.n} confrontos).<br>Regra testada: Under 2,5 acertou 66% em 162 jogos (justa 1,51, mínima 1,59). <b>Não vale entrar em gols</b> (Over 1,5, Over 2,5, Ambas marcam), mesmo com a odd alta: a odd alta do Over aqui é o mercado esperando pouco gol.</div>` : ''}
     <div style="margin:8px 0;">
       <span class="gtag">Fav ${escapeHtml(nf)}</span><span class="gtag">Gols ${escapeHtml(ng)}</span><span class="gtag">${ladoTxt} ${fo !== null ? f2(fo) : ''}</span>
