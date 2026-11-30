@@ -353,6 +353,14 @@ function regraUnder(j, mapa) {
   } catch (e) { return { ativa: false }; }
 }
 
+// 30/11 — store.getGame() relê e decodifica o arquivo inteiro de jogos a cada chamada.
+// Nas listas (várias entradas) lê UMA vez e consulta por id na memória.
+function jogosPorId() {
+  const m = new Map();
+  for (const g of store.getAllGames()) if (g && g.id != null) m.set(String(g.id), g);
+  return m;
+}
+
 // 29/11 — odds 1X2 de cada time entre parênteses ao lado do nome (sugestão de múltipla e tendência de gols)
 function oddTxt(v) {
   const n = parseFloat(v);
@@ -818,8 +826,8 @@ app.get('/interno/jogos-do-dia', checarTokenInterno, (req, res) => {
       const justa = oddJusta(pct);
       return { m: num(real), j: justa != null ? Number(justa.toFixed(2)) : null };
     };
-    const jogos = store
-      .getAllGames()
+    const todosHoje = store.getAllGames();
+    const jogos = todosHoje
       .filter((j) => j.data && j.data.slice(0, 10) === hoje)
       .sort((a, b) => (a.hora || '').localeCompare(b.hora || ''))
       .map((j) => {
@@ -865,9 +873,10 @@ app.get('/interno/jogos-do-dia', checarTokenInterno, (req, res) => {
         if (String(r.data || '').slice(0, 10) !== hoje) continue;
         ult.set(`${r.id}|${r.mercado}`, r);
       }
+      const porId = new Map(todosHoje.map((g) => [String(g.id), g]));
       for (const r of ult.values()) {
         if (!(r.minima_perfil > 0 && r.odd >= r.minima_perfil)) continue;
-        if (MERCADOS_GOLS_FICHA.includes(r.mercado) && regraUnder(store.getGame(r.id), mapa).ativa) continue; // gols em jogo de Under não conta
+        if (MERCADOS_GOLS_FICHA.includes(r.mercado) && regraUnder(porId.get(String(r.id)), mapa).ativa) continue; // gols em jogo de Under não conta
         fichaDia.push({
           id: r.id, mandante: r.mandante, visitante: r.visitante, mercado: r.mercado,
           odd: r.odd, minima: r.minima_perfil, justa: r.justa_perfil || null,
@@ -1585,8 +1594,9 @@ app.get('/ficha-lista', checarSenha, (req, res) => {
   }
   const linhas = [];
   const mapaOdds = carregarOdds();
+  const porId = ultimas.size ? jogosPorId() : new Map();
   for (const r of ultimas.values()) {
-    const g = store.getGame(r.id);
+    const g = porId.get(String(r.id)) || null;
     const bloqUnder = MERCADOS_GOLS_FICHA.includes(r.mercado) && regraUnder(g, mapaOdds).ativa;
     const temValor = !bloqUnder && r.minima_perfil > 0 && r.odd >= r.minima_perfil;
     const noLimite = !bloqUnder && !temValor && r.justa_perfil > 0 && r.odd >= r.justa_perfil;
