@@ -4723,7 +4723,7 @@ const PRE_DIA = { ts: 0, data: null, erro: null };
 async function atualizarPreDia() {
   if (!INTERNAL_TOKEN) { PRE_DIA.erro = 'INTERNAL_TOKEN ausente'; return; }
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
   try {
     const r = await fetch(`${FUTATS_PRELIVE_INTERNAL_URL}/interno/jogos-do-dia`, { headers: { 'x-internal-token': INTERNAL_TOKEN }, signal: controller.signal });
     if (!r.ok) throw new Error('HTTP ' + r.status);
