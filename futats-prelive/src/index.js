@@ -1240,6 +1240,7 @@ app.get('/historico-confiabilidade', checarSenha, (req, res) => {
   const filtroData = (req.query.data || '').trim();
   const filtroTime = (req.query.time || '').trim().toLowerCase();
   const capturasHist = capturasHistorico();
+  const mapaMov1x2Hist = odds1x2.historicoPorJogo(); // 30/11 — variação do favorito no 1X2
 
   let jogos = store.getAllGames().filter((j) => {
     if (!j.calculado || !j.calculo) return false;
@@ -1295,7 +1296,7 @@ app.get('/historico-confiabilidade', checarSenha, (req, res) => {
         <tr>
           <td>${dataJogo}<br><small style="color:#9a9a96;">${j.hora || ''}</small></td>
           <td>${j.pais || ''} — ${j.campeonato || ''}</td>
-          <td>${j.mandante} x ${j.visitante}<br><small style="color:#9a9a96;">${j.odd_casa} / ${j.odd_empate} / ${j.odd_fora}</small></td>
+          <td>${j.mandante} x ${j.visitante}<br><small style="color:#9a9a96;">${j.odd_casa} / ${j.odd_empate} / ${j.odd_fora}</small>${txtMov1x2(j, mapaMov1x2Hist)}</td>
           <td style="${favEstilo}">${favTexto}</td>
           <td style="${golsEstilo}">${golsTexto}</td>
           <td style="font-size:12px;line-height:1.5;">${movimentoOver25(j, capturasHist)}</td>
