@@ -281,6 +281,8 @@ let dadosHist = lerArquivo(DATA_FILE, []);
 let pendentes = lerArquivo(PEND_FILE, []);
 let momentumHistorico = lerArquivo(MOMENTUM_HISTORICO_FILE, {});
 let validacaoNovosIndicadores = lerArquivo(VALIDACAO_FILE, []);
+const RESUMO_ALERTAS_FILE = path.join(DATA_DIR, 'resumo_alertas_dia.json');
+let resumoAlertasDia = lerArquivo(RESUMO_ALERTAS_FILE, []);
 let observadorLog = lerArquivo(OBSERVADOR_FILE, []);
 
 let estadoLive = lerArquivo(ESTADO_FILE, {});
@@ -2242,6 +2244,7 @@ async function enviarResumoECard() {
   console.log(`[00H] Enviando resumo final de ${ontem} + card do novo dia`);
   await enviarResumoDia(ontem);
   await enviarCardMatinal();
+  await enviarResumoAlertasDia(ontem); // 01/12 (v100) — por último: resumo dos alertas ao vivo do dia que acabou
 }
 
 async function resolverPendentesAntigos() {
@@ -3540,10 +3543,191 @@ async function fecharOver25Fech(jogo, estado) {
   console.log(`[over 2,5 fechamento] ${jogo.mandante} x ${jogo.visitante} → ${emoji} (${gc}x${gf})`);
 }
 
+// ══════════════════════════════════════════════════════════════════════════════
+// 01/12 (v100) — RESUMO DOS ALERTAS AO VIVO (sai à meia-noite, depois do resumo do card e do card do dia novo)
+// Regra: vale o 1º alerta de cada jogo (Combo Forte, Favorito ht Gonza, Back Gonza xG, Lay Away Manu, Manu 4,
+// 3 Indicadores, Over 0.5/1.5 HT do bot). Até o min 15 → Over HT (+ Over limite depois). Min 16–25 → +1 / +2 gols.
+// 2º tempo: Gol no Final (+1 gol). Resultado sempre pelo placar do alerta: gols depois do alerta.
+// ══════════════════════════════════════════════════════════════════════════════
+const RA_TIPOS = ['favorito_ht_gonza', 'combo_forte', 'back_gonza_xg', 'lay_away_manu', 'lay_manu4', 'over05_ht', 'over15_ht'];
+const RA_PRIO = { favorito_ht_gonza: 1, tres_ind: 2, combo_forte: 3, lay_away_manu: 4, lay_manu4: 4, back_gonza_xg: 5, over15_ht: 6, over05_ht: 6 };
+const RA_ICONE = { favorito_ht_gonza: '🔵', tres_ind: '🔥', combo_forte: '⭐', lay_away_manu: '⚪', lay_manu4: '⚪', back_gonza_xg: '🔵', over15_ht: '🤖', over05_ht: '🤖' };
+const raEsc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function raGols(pl) {
+  const p = String(pl || '').split('x').map(Number);
+  return (p.length === 2 && !isNaN(p[0]) && !isNaN(p[1])) ? p[0] + p[1] : null;
+}
+function raColetar(jogoId, estado, dataJogo) {
+  const out = [];
+  const cards = [...(estado.msgConsolidadasAnt || []), estado.msgConsolidada].filter(Boolean);
+  for (const c of cards) {
+    for (const e of (c.estrategias || [])) {
+      const k = String(e.stratKey || '').replace(/_live$/, '');
+      const m = parseInt(e.tempoNum);
+      if (!RA_TIPOS.includes(k) || isNaN(m)) continue;
+      out.push({ tipo: k, min: m, placar: e.placarAlerta || '0x0' });
+    }
+  }
+  for (const [k, info] of Object.entries(estado.msgIds || {})) {
+    const kb = k.replace(/_live$/, '');
+    const m = parseInt(info && info.tempoAlerta);
+    if (isNaN(m) || !info || !info.placarAlerta) continue;
+    if (kb === 'over05_ht' || kb === 'over15_ht' || kb === 'gol_no_final') out.push({ tipo: kb, min: m, placar: info.placarAlerta });
+  }
+  for (const r of validacaoNovosIndicadores) {
+    if (r.jogoId === jogoId && r.tipo === 'tres_indicadores' && (r.data === dataJogo || r.data === dataHoje())) {
+      out.push({ tipo: 'tres_ind', min: r.minutoBatido, placar: r.placarNoMomento });
+    }
+  }
+  // dedupe: mesmo tipo + mesmo minuto
+  const vistos = new Set();
+  return out.filter(a => { const k = a.tipo + '|' + a.min; if (vistos.has(k)) return false; vistos.add(k); return true; });
+}
+function raRegistro(jogoId, estado, hoje, pend) {
+  const jogo = estado.jogo;
+  if (!jogo) return null;
+  const dj = jogo.data ? String(jogo.data).slice(0, 10) : hoje;
+  const alertas = raColetar(jogoId, estado, dj);
+  if (!alertas.length) return null;
+  let gc = parseInt(jogo.gols_casa) || 0, gf = parseInt(jogo.gols_fora) || 0;
+  if (estado.placarTempoNormal) {
+    const [pc, pf] = estado.placarTempoNormal.split('x').map(Number);
+    if (!isNaN(pc) && !isNaN(pf)) { gc = pc; gf = pf; }
+  }
+  return { data: dj, jogoId, jogo: `${jogo.mandante} x ${jogo.visitante}`, alertas, ht: estado.htPlacar || null, ft: `${gc}x${gf}`, pend: !!pend };
+}
+function registrarResumoAlertas(jogoId, estado, hoje) {
+  try {
+    const reg = raRegistro(jogoId, estado, hoje, false);
+    if (!reg) return;
+    const i = resumoAlertasDia.findIndex(r => r.jogoId === jogoId && r.data === reg.data);
+    if (i >= 0) resumoAlertasDia[i] = reg; else resumoAlertasDia.push(reg);
+    const corte = dataOffsetBRT(60);
+    resumoAlertasDia = resumoAlertasDia.filter(r => r.data >= corte);
+    salvarArquivo(RESUMO_ALERTAS_FILE, resumoAlertasDia);
+  } catch (e) { console.error('[resumo alertas] erro ao registrar:', e.message); }
+}
+function raRegistrosDoDia(dataISO) {
+  const regs = resumoAlertasDia.filter(r => r.data === dataISO);
+  const ids = new Set(regs.map(r => r.jogoId));
+  for (const [jogoId, estado] of Object.entries(estadoLive)) { // jogos ainda rolando = ⏳
+    try {
+      if (!estado || estado.encerrado || ids.has(jogoId) || !estado.jogo) continue;
+      const dj = estado.jogo.data ? String(estado.jogo.data).slice(0, 10) : null;
+      if (dj !== dataISO) continue;
+      const reg = raRegistro(jogoId, estado, dataISO, true);
+      if (reg) regs.push(reg);
+    } catch (e) {}
+  }
+  return regs;
+}
+function raClassificar(regs) {
+  const HT = [], P = [], G = [];
+  for (const r of regs) {
+    const ft = raGols(r.ft), ht = raGols(r.ht);
+    const base = (r.alertas || [])
+      .filter(a => a.tipo !== 'gol_no_final' && a.min <= 25 && raGols(a.placar) != null)
+      .sort((a, b) => a.min - b.min || (RA_PRIO[a.tipo] || 9) - (RA_PRIO[b.tipo] || 9));
+    if (base.length) {
+      const a = base[0], g0 = raGols(a.placar);
+      if (a.min <= 15) HT.push({ r, a, ht: (r.pend || ht == null) ? null : ht > g0, lim: r.pend ? null : ft > g0 });
+      else P.push({ r, a, p1: r.pend ? null : ft > g0, p2: r.pend ? null : ft >= g0 + 2 });
+    }
+    const gnf = (r.alertas || []).filter(a => a.tipo === 'gol_no_final' && raGols(a.placar) != null).sort((a, b) => a.min - b.min)[0];
+    if (gnf) G.push({ r, a: gnf, res: r.pend ? null : ft > raGols(gnf.placar) });
+  }
+  const porMin = (x, y) => x.a.min - y.a.min;
+  HT.sort(porMin); P.sort(porMin); G.sort(porMin);
+  return { HT, P, G };
+}
+function raMontarTexto(dataISO) {
+  const [yyyy, mm, dd] = dataISO.split('-');
+  const regs = raRegistrosDoDia(dataISO);
+  const { HT, P, G } = raClassificar(regs);
+  const cabecalho = `📊 <b>FUTATS LIVE — Resumo ${dd}/${mm}/${yyyy}</b>\n<i>(1º alerta de cada jogo · o minuto do alerta decide a entrada)</i>\n`;
+  if (!HT.length && !P.length && !G.length) return { cabecalho, blocos: ['\nNenhum alerta ao vivo registrado neste dia.'], rodape: '' };
+  const ic = (a) => RA_ICONE[a.tipo] || '•';
+  const mk = (v, pend) => v === true ? '✅' : v === false ? '❌' : (pend ? '⏳' : '❔');
+  const pl = (a) => { const p = String(a.placar || '0x0'); return p === '0x0' ? '' : ` (${p})`; };
+  const conta = (vals) => ({ g: vals.filter(v => v === true).length, r: vals.filter(v => v === false).length });
+  const fmt = (c) => {
+    const n = c.g + c.r;
+    if (!n) return '—';
+    const pct = Math.round(100 * c.g / n);
+    const justa = c.g ? (n / c.g).toFixed(2).replace('.', ',') : '—';
+    return `${c.g} ✅ · ${c.r} ❌ · ${pct}% · justa ${justa}`;
+  };
+  let G_ = 0, R_ = 0;
+  const soma = (c) => { G_ += c.g; R_ += c.r; };
+  const blocos = [];
+
+  // Seção 1 — Over HT (alerta até o min 15)
+  if (HT.length) {
+    let t = `\n⏱ <b>ALERTA ATÉ O MIN 15 → OVER HT</b>\n⭐ Combo · 🔥 3 Indicadores · 🔵 Fav ht Gonza/Back xG · ⚪ Manu · 🤖 bot\n`;
+    for (const x of HT) {
+      t += `${ic(x.a)} ${raEsc(x.r.jogo)} · ${x.a.min}'${pl(x.a)} · HT ${mk(x.ht, x.r.pend)} · Limite ${mk(x.lim, x.r.pend)}\n`;
+    }
+    const cHT = conta(HT.map(x => x.ht)), cLim = conta(HT.map(x => x.lim));
+    soma(cHT); soma(cLim);
+    t += `➜ Over HT: ${fmt(cHT)}\n➜ Over limite: ${fmt(cLim)}\n`;
+    const porIcone = {};
+    for (const x of HT) {
+      if (x.ht == null) continue;
+      const i = ic(x.a); porIcone[i] = porIcone[i] || { g: 0, n: 0 };
+      porIcone[i].n++; if (x.ht) porIcone[i].g++;
+    }
+    const ordemIc = ['⭐', '🔥', '🔵', '⚪', '🤖'];
+    const linhaIc = ordemIc.filter(i => porIcone[i]).map(i => `${i} ${porIcone[i].g}/${porIcone[i].n}`).join(' · ');
+    if (linhaIc) t += `➜ Por alerta: ${linhaIc}\n`;
+    blocos.push(t);
+  }
+
+  // Seção 2 — +1 / +2 gols (alerta do min 16 ao 25)
+  if (P.length) {
+    let t = `\n🔥 <b>ALERTA DO MIN 16 AO 25 → +1 GOL / +2 GOLS</b>\n`;
+    for (const x of P) {
+      t += `${ic(x.a)} ${raEsc(x.r.jogo)} · ${x.a.min}'${pl(x.a)} · +1 ${mk(x.p1, x.r.pend)} · +2 ${mk(x.p2, x.r.pend)}\n`;
+    }
+    const c1 = conta(P.map(x => x.p1)), c2 = conta(P.map(x => x.p2));
+    soma(c1); soma(c2);
+    t += `➜ +1 gol: ${fmt(c1)}\n➜ +2 gols: ${fmt(c2)}\n`;
+    blocos.push(t);
+  }
+
+  // Seção 3 — 2º tempo (Gol no Final)
+  if (G.length) {
+    let t = `\n🕐 <b>2º TEMPO — +1 gol (Gol no Final)</b>\n`;
+    for (const x of G) t += `${mk(x.res, x.r.pend)} ${raEsc(x.r.jogo)} · ${x.a.min}'\n`;
+    const cg = conta(G.map(x => x.res));
+    soma(cg);
+    t += `➜ ${fmt(cg)}\n`;
+    blocos.push(t);
+  }
+
+  const nTot = G_ + R_;
+  const pctDia = nTot ? Math.round(100 * G_ / nTot) : 0;
+  const justaDia = G_ ? (nTot / G_).toFixed(2).replace('.', ',') : '—';
+  const pendN = regs.filter(r => r.pend).length;
+  const rodape = `\n📈 <b>DIA: ${G_} ✅ · ${R_} ❌ · ${pctDia}% · justa ${justaDia}</b>` + (pendN ? `\n⏳ ${pendN} jogo(s) ainda rolando — o resultado deles não entrou na conta.` : '');
+  return { cabecalho, blocos, rodape };
+}
+async function enviarResumoAlertasDia(dataAlvo = null) {
+  const dia = dataAlvo || dataOffsetBRT(1);
+  try {
+    const { cabecalho, blocos, rodape } = raMontarTexto(dia);
+    await enviarEmPartes(cabecalho, blocos, rodape);
+    console.log(`[RESUMO ALERTAS] Resumo dos alertas de ${dia} enviado.`);
+  } catch (e) {
+    console.error('[RESUMO ALERTAS] erro:', e.message);
+  }
+}
+
 async function processarFimDeJogo(jogoId, estado, hoje) {
   console.log(`[FIM] ${jogoId}`);
   const jogo = estado.jogo;
   if (!jogo) return;
+
+  registrarResumoAlertas(jogoId, estado, hoje); // 01/12 (v100) — guarda os alertas do jogo pro resumo da meia-noite
 
   // 29/09 — green/red dos 2 alertas novos (reforço de chutes + 3 indicadores).
   // Roda antes de qualquer early-return pra nunca ficarem pendentes.
@@ -3831,9 +4015,11 @@ function indBaseHTML(indicadorKey, minutoTrigger, jogo) {
     const cab = `📐 Base (${fxTxt} · ${ffTxt} · ${gols === 0 ? '0x0' : '1 gol'})`;
     if (!t) return `<div style="font-size:11px;color:#6e7681;margin-top:4px;">${cab}: poucos jogos na base</div>`;
     const [n, h1, h2, h3] = t;
+    const tempoB = String(jogo.tempo || '');
+    const htJaPassou = /interv/i.test(tempoB) || (parseInt(tempoB) || 0) > 45;
     const m = (h) => h > 0 ? `${fmtMin(n / h)} (mín ${fmtMin(1.05 * n / h)})` : '—';
     const pct = (h) => Math.round(100 * h / n);
-    return `<div style="font-size:12px;color:#9ecbff;margin-top:4px;">${cab} · ${n} jogos: ${gols === 0 ? 'Over HT' : 'gol até o HT'} <b>${m(h1)}</b> ${pct(h1)}% · +1 gol <b>${m(h2)}</b> ${pct(h2)}% · +2 gols <b>${m(h3)}</b> ${pct(h3)}%</div>`;
+    return `<div style="font-size:12px;color:#9ecbff;margin-top:4px;">${cab} · ${n} jogos: ${htJaPassou ? '' : (gols === 0 ? 'Over HT' : 'gol até o HT') + ` <b>${m(h1)}</b> ${pct(h1)}% · `}+1 gol <b>${m(h2)}</b> ${pct(h2)}% · +2 gols <b>${m(h3)}</b> ${pct(h3)}%</div>`;
   } catch (e) { return ''; }
 }
 
@@ -4704,6 +4890,9 @@ function fichaLiveLinhas(jogo, estado) {
   if (!r || !r.nums) return null;
   const { g, L, valores, htMin, minuto } = r.nums;
   const om = estado.oddsMercado || {};
+  // 01/12 (v102) — a odd pré-jogo só serve de piso no começo do jogo (0x0 até ~20'); no intervalo/2T a odd ao vivo é bem maior
+  const tempoTxtF = String(jogo.tempo || '');
+  const preValeComoPiso = !estado.passouHT && !/interv/i.test(tempoTxtF) && minuto >= 1 && minuto <= 20;
   const linhas = [];
   if (htMin != null) {
     const pre = om.overHT != null ? Number(om.overHT) : null;
@@ -4716,9 +4905,11 @@ function fichaLiveLinhas(jogo, estado) {
     const pre = preDe[String(linha)] != null ? Number(preDe[String(linha)]) : null;
     const rotulo = `Over ${fmtLinha(linha)} (${i < 2 ? '+1' : '+2'} gol${i < 2 ? '' : 's'})`;
     let veredito = null, txt = '—';
-    if (pre != null) {
+    if (pre != null && preValeComoPiso) {
       txt = `${fmtMin(pre)} pré`;
       if (g === 0) veredito = pre >= valores[i] ? 'valor' : 'esperar';
+    } else if (pre != null) {
+      txt = 'ao vivo: ver na corretora';
     }
     linhas.push({ mercado: rotulo, min: valores[i], odd: pre, tipoOdd: txt, veredito });
   });
@@ -4734,7 +4925,8 @@ function fichaLiveHTML(jogo, estado) {
     let dec;
     if (under) dec = `<span style="color:#ffd7d4;">🚫 Jogo de Under — gols não valem, mesmo com odd alta.</span>`;
     else if (ok.length) dec = `<span style="color:#3fb950;">✅ Com valor pela odd pré/estimada: ${ok.map(x => obsEsc(x.mercado)).join(' · ')}</span> <span style="color:#8b949e;font-size:12px;">(confira a odd real na corretora)</span>`;
-    else dec = `<span style="color:#e3b341;">⏳ Sem valor confirmado ainda — entrar só com a odd igual ou maior que a mínima da linha.</span>`;
+    else if (f.linhas.some(x => x.veredito === 'esperar')) dec = `<span style="color:#e3b341;">⏳ Sem valor confirmado ainda — entrar só com a odd igual ou maior que a mínima da linha.</span>`;
+    else dec = `<span style="color:#e3b341;">📐 Sem odd ao vivo no sistema — compare a odd da corretora com a mínima de cada linha.</span>`;
     const cel = 'padding:2px 8px;border-top:1px solid #26262b;';
     const corpo = f.linhas.map(x => {
       const v = x.veredito === 'valor' ? '<span style="color:#3fb950;">✓ valor</span>' : x.veredito === 'esperar' ? '<span style="color:#e3b341;">esperar</span>' : '<span style="color:#6e7681;">—</span>';
@@ -5808,8 +6000,18 @@ app.get('/buscar-agora', async (req, res) => {
   }
 });
 
+// 01/12 (v100) — prévia do resumo dos alertas (não envia nada): /resumo-alertas-dia?data=AAAA-MM-DD  (sem data = ontem)
+app.get('/resumo-alertas-dia', (req, res) => {
+  try {
+    const dia = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.data || '')) ? String(req.query.data) : dataOffsetBRT(1);
+    const { cabecalho, blocos, rodape } = raMontarTexto(dia);
+    const txt = (cabecalho + blocos.join('') + rodape).replace(/<[^>]+>/g, '');
+    res.type('text/plain; charset=utf-8').send(txt);
+  } catch (e) { res.status(500).send('Erro: ' + e.message); }
+});
+
 app.listen(PORT, async () => {
-  console.log(`FUTATS Server v99 na porta ${PORT}`);
+  console.log(`FUTATS Server v100 na porta ${PORT}`);
 
   await buscarPreJogo();
 
@@ -5820,11 +6022,12 @@ app.listen(PORT, async () => {
   setInterval(monitorarLive, 60 * 1000);
 
   agendarHoraBRT(8,  0, enviarCardMatinal);
-  agendarHoraBRT(18, 0, enviarResumoDia);
+  // 01/12 (v100): resumo das 18h removido (fica só o das 00h)
   agendarHoraBRT(0,  0, enviarResumoECard);
 
   await sendTelegram(
-    '🚀 <b>FUTATS Server v99 iniciado!</b>\n' +
+    '🚀 <b>FUTATS Server v100 iniciado!</b>\n' +
+    '📊 v100: novo resumo dos alertas ao vivo à meia-noite (depois do resumo do card e do card do dia): Over HT até o min 15 (+ Over limite), +1/+2 gols do min 16 ao 25, 2º tempo · resumo das 18h removido.\n' +
     '🚫 v99: aviso "Jogo de Under" no card (favorito > 2,00 + Over 2,5 > 2,01 + H2H < 2,4).\n' +
     '📋 v99: observador — filtro "Passaram na ficha" + etiqueta no jogo, ⏱ nos botões das listas com os jogos ao vivo embaixo, 1X2 de fechamento (aviso se o favorito mudou mais de 10%). Alertas do Telegram não mudam.\n' +
     '🧪 v98: alerta de VALIDAÇÃO aos 20\' (azarão com indicador, favorito sem, odd do favorito > 2, só 0x0 ou azarão na frente) — só no grupo de validação.\n' +
