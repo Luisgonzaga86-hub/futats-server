@@ -113,6 +113,7 @@ function minimasLinhas(estado) {
     }
     return {
       htTxt,
+      nums: { g, L, valores: valores.slice(), htMin: htTxt ? MIN_HT[banda][m <= 5 ? '5' : m <= 10 ? '10' : '15'] : null, minuto: m },
       cab: `fav ${fmtLinha(oddFav.toFixed(2))} · ${gc}x${gf} · ${rotulo}`,
       mais1: [0, 1].map(i => `Over ${fmtLinha(L[i])} ≥ ${fmtMin(valores[i])}`).join(' · '),
       mais2: [2, 3].map(i => `Over ${fmtLinha(L[i])} ≥ ${fmtMin(valores[i])}`).join(' · '),
@@ -3810,6 +3811,32 @@ function checaJanela6min180_2T(jogo, ateMin) {
   return null;
 }
 
+// 01/12 — BASE por indicador × faixa de minuto × odd do favorito × placar (0 ou 1 gol) no alerta.
+// 35.410 jogos (25/10/2025–30/11/2026), mesmas regras dos indicadores do server. [n, acertos Over HT, acertos +1 gol, acertos +2 gols]. Só n >= 30.
+const IND_BASE_TAB = {"pressao|1|c|f3":[1022,253,864,573],"relampegando|1|c|f1":[128,37,105,84],"triangular|1|c|f1":[124,33,107,85],"pressao|1|c|f1":[139,45,124,98],"trocacao|0|a|f1":[76,60,73,59],"tempestade|0|c|f1":[114,30,102,75],"relampegando|0|b|f1":[251,158,240,192],"triangular|0|b|f1":[337,188,311,248],"pressao|0|b|f1":[319,193,306,252],"tempestade|0|a|f3":[3107,1979,2845,2256],"janela|0|c|f3":[560,119,466,303],"relampegando|0|c|f3":[1310,255,1040,639],"triangular|0|c|f3":[1437,300,1162,711],"pressao|0|c|f3":[1049,280,857,553],"tempestade|0|b|f2":[487,263,438,332],"chuva|0|a|f2":[463,326,440,358],"triangular|0|a|f2":[1348,911,1258,1021],"pressao|0|a|f2":[856,572,800,659],"tempestade|1|a|f3":[411,274,383,304],"janela|1|b|f3":[531,269,473,355],"chuva|1|b|f3":[733,352,658,470],"relampegando|1|b|f3":[1191,562,1055,763],"triangular|1|a|f3":[627,406,573,452],"chuva|0|a|f1":[233,158,232,197],"pressao|1|a|f1":[193,139,180,158],"pressao|0|b|f3":[1853,877,1633,1146],"janela|1|a|f1":[90,63,81,74],"triangular|1|a|f1":[114,79,110,93],"tempestade|0|a|f2":[700,494,661,552],"relampegando|1|b|f2":[344,183,317,242],"triangular|1|b|f2":[405,202,373,288],"pressao|1|b|f2":[396,217,367,281],"tempestade|0|c|f3":[1302,320,1047,645],"chuva|0|a|f3":[1605,985,1468,1138],"triangular|0|a|f3":[4791,2852,4300,3292],"tempestade|1|c|f3":[1106,270,939,663],"chuva|1|c|f3":[865,224,730,478],"triangular|0|b|f3":[2839,1263,2447,1697],"relampegando|0|a|f2":[874,596,823,675],"pressao|0|c|f2":[297,84,255,174],"relampegando|0|c|f2":[276,69,237,155],"chuva|0|b|f2":[399,211,367,278],"relampegando|0|b|f2":[630,316,569,444],"janela|1|c|f2":[199,54,179,120],"chuva|1|c|f2":[217,66,186,119],"pressao|0|b|f2":[649,360,601,461],"pressao|0|a|f3":[2134,1289,1928,1458],"tempestade|1|b|f3":[1035,530,932,702],"triangular|1|b|f3":[1528,703,1349,994],"pressao|1|a|f3":[631,388,574,454],"relampegando|1|a|f2":[119,85,115,93],"tempestade|1|c|f1":[118,41,107,89],"janela|0|a|f1":[183,134,181,153],"relampegando|0|a|f1":[478,331,461,399],"triangular|0|a|f1":[651,471,637,554],"pressao|0|a|f1":[583,421,564,482],"relampegando|1|a|f3":[402,259,370,293],"relampegando|0|a|f3":[3259,1990,2967,2273],"tempestade|1|b|f2":[280,143,256,191],"relampegando|1|c|f3":[1171,239,939,619],"triangular|1|c|f3":[1390,302,1151,749],"trocacao|0|c|f3":[434,98,358,210],"tempestade|0|b|f3":[2089,999,1840,1331],"janela|0|b|f3":[756,373,669,489],"trocacao|0|a|f3":[719,485,649,525],"relampegando|0|b|f3":[2316,1013,2006,1384],"pressao|1|b|f3":[1036,507,912,695],"janela|0|a|f3":[651,393,587,451],"tempestade|0|a|f1":[315,242,306,270],"janela|1|c|f1":[96,37,89,68],"chuva|0|b|f1":[196,105,184,145],"janela|1|c|f3":[575,150,494,332],"trocacao|0|b|f3":[555,284,493,352],"chuva|0|c|f3":[960,231,787,498],"chuva|0|b|f3":[1480,704,1308,959],"trocacao|1|c|f3":[374,88,328,223],"tempestade|0|c|f2":[274,79,243,173],"chuva|1|b|f2":[215,111,200,163],"relampegando|1|c|f2":[305,68,265,168],"pressao|1|c|f2":[306,81,269,190],"triangular|0|b|f2":[713,385,655,511],"chuva|1|b|f1":[132,81,126,103],"janela|0|b|f2":[288,157,264,209],"chuva|0|c|f2":[213,55,177,119],"chuva|1|a|f3":[322,212,295,242],"pressao|1|b|f1":[240,148,229,188],"trocacao|1|b|f1":[47,30,44,38],"trocacao|0|a|f2":[182,134,174,145],"janela|1|a|f3":[241,159,215,177],"trocacao|0|b|f2":[137,67,122,88],"janela|1|b|f2":[174,94,157,123],"tempestade|1|c|f2":[291,76,251,164],"trocacao|1|b|f3":[284,146,253,197],"janela|0|c|f1":[95,35,89,69],"tempestade|0|b|f1":[199,121,194,159],"janela|0|a|f2":[256,175,246,204],"tempestade|1|a|f2":[137,92,129,111],"triangular|1|a|f2":[190,129,180,155],"pressao|1|a|f2":[257,178,245,198],"triangular|1|c|f2":[334,65,281,183],"janela|0|c|f2":[183,50,164,119],"triangular|0|c|f2":[343,88,291,187],"tempestade|1|b|f1":[135,79,128,108],"chuva|1|c|f1":[107,40,98,76],"triangular|1|b|f1":[212,119,199,163],"trocacao|1|b|f2":[60,36,57,42],"relampegando|1|a|f1":[82,58,79,68],"trocacao|0|c|f1":[32,9,26,18],"janela|1|b|f1":[144,91,136,115],"janela|0|b|f1":[168,101,161,131],"trocacao|1|a|f3":[106,63,99,81],"janela|1|a|f2":[95,66,89,79],"chuva|1|a|f2":[87,62,82,68],"trocacao|1|c|f2":[93,27,80,54],"trocacao|0|c|f2":[106,31,89,66],"relampegando|1|b|f1":[168,93,160,129],"pressao|0|c|f1":[113,34,98,64],"tempestade|1|a|f1":[50,34,46,39],"relampegando|0|c|f1":[112,30,105,78],"trocacao|1|c|f1":[39,12,38,33],"chuva|0|c|f1":[114,41,106,80],"trocacao|0|b|f1":[53,38,50,44],"triangular|0|c|f1":[119,36,108,75],"chuva|1|a|f1":[44,31,42,38]};
+const IND_BASE_KEY = { pressao_gonza:'pressao', trocacao_gonza:'trocacao', tempestade_gonza:'tempestade', janela6min180:'janela', chuva_de_cantos:'chuva', ta_relampegando:'relampegando', relampago_triangular:'triangular' };
+function indBaseHTML(indicadorKey, minutoTrigger, jogo) {
+  try {
+    const ik = IND_BASE_KEY[indicadorKey];
+    if (!ik || !(minutoTrigger >= 1 && minutoTrigger <= 45)) return '';
+    const oddFav = oddFavoritoDoJogo(jogo);
+    if (oddFav == null) return '';
+    const gols = (jogo.eventos || []).filter(e => e.tipo_evento === 'gol' && e.minuto <= minutoTrigger).length;
+    if (gols > 1) return '';
+    const fx = minutoTrigger <= 15 ? 'a' : minutoTrigger <= 30 ? 'b' : 'c';
+    const ff = oddFav <= 1.3 ? 'f1' : oddFav <= 1.6 ? 'f2' : 'f3';
+    const t = IND_BASE_TAB[`${ik}|${gols}|${fx}|${ff}`];
+    const fxTxt = { a: 'até 15\'', b: '16–30\'', c: '31–45\'' }[fx];
+    const ffTxt = { f1: 'fav até 1,30', f2: 'fav 1,31–1,60', f3: 'fav acima de 1,60' }[ff];
+    const cab = `📐 Base (${fxTxt} · ${ffTxt} · ${gols === 0 ? '0x0' : '1 gol'})`;
+    if (!t) return `<div style="font-size:11px;color:#6e7681;margin-top:4px;">${cab}: poucos jogos na base</div>`;
+    const [n, h1, h2, h3] = t;
+    const m = (h) => h > 0 ? `${fmtMin(n / h)} (mín ${fmtMin(1.05 * n / h)})` : '—';
+    const pct = (h) => Math.round(100 * h / n);
+    return `<div style="font-size:12px;color:#9ecbff;margin-top:4px;">${cab} · ${n} jogos: ${gols === 0 ? 'Over HT' : 'gol até o HT'} <b>${m(h1)}</b> ${pct(h1)}% · +1 gol <b>${m(h2)}</b> ${pct(h2)}% · +2 gols <b>${m(h3)}</b> ${pct(h3)}%</div>`;
+  } catch (e) { return ''; }
+}
+
 const ODDS_REFERENCIA_OBSERVADOR = {
   pressao_gonza:      { htAte20: 1.20, limite: 1.11 },
   trocacao_gonza:      { ht: 1.41, limite: 1.11 },
@@ -3971,6 +3998,10 @@ function calculadoraCompleta(estado) {
   if (!estado.overs) return null;
   const o = estado.overs;
   const om = estado.oddsMercado || null;
+  // 01/12 — depois do intervalo os mercados de HT não servem; com gol no jogo o Over 0,5 também sai
+  const jgc = estado.jogo || {};
+  const passouIntervalo = !!estado.passouHT || /interv/i.test(String(jgc.tempo || ''));
+  const temGol = ((parseInt(jgc.gols_casa) || 0) + (parseInt(jgc.gols_fora) || 0)) > 0;
   const item = (label, pct, chaveMercado) => {
     if (pct == null) return null;
     const odd = pctParaOdd(pct);
@@ -3979,9 +4010,9 @@ function calculadoraCompleta(estado) {
     return `${label} <b>${odd.toFixed(2)}</b>${htmlOddMercado(real, odd)}`;
   };
   const partes = [
-    item('Over HT', o.overHT, 'overHT'),
-    item('Over 1,5 HT', o.over15HT, null),
-    item('Over 0,5', o.over05, null),
+    passouIntervalo ? null : item('Over HT', o.overHT, 'overHT'),
+    passouIntervalo ? null : item('Over 1,5 HT', o.over15HT, null),
+    temGol ? null : item('Over 0,5', o.over05, null),
     item('Over 1,5', o.over15, 'over15'),
     item('Over 2,5', o.over25, 'over25'),
     item('Over 3,5', o.over35, 'over35'),
@@ -4063,6 +4094,7 @@ function obsBlocoIndicadores(jogo, estado, hoje) {
     let html = '';
     const valorHTML = indicacaoDeValorHTML(indicadorKey, minutoTrigger, jogo, estado);
     if (valorHTML) html += `<div style="margin-top:4px;">${valorHTML}</div>`;
+    html += indBaseHTML(indicadorKey, minutoTrigger, jogo); // 01/12 — base por faixa de minuto × odd do favorito
     const combo = buscaOver25ComboForte(stratKeysJogo, indicadorKey);
     if (combo) {
       html += `<div style="font-size:11px;color:#d4a017;margin-top:4px;">⭐ Combo forte pra Over 2,5 (${STRAT_DISPLAY[combo.strat]||combo.strat} + este indicador) — odd justa <b>${combo.odd.toFixed(2)}</b></div>`;
@@ -4655,6 +4687,67 @@ function underAvisoHTML(estado) {
   return `<div style="margin:8px 0;background:#3a1b1b;border:1px solid #8a2c2c;border-radius:8px;padding:6px 10px;font-size:12px;color:#ffd7d4;">🚫 <b>Jogo de Under</b> (favorito ${fmtO(u.fav)} · Over 2,5 ${fmtO(u.o25)} · H2H ${String(u.h2h).replace('.', ',')} gols) — gols não valem, mesmo com odd alta</div>`;
 }
 
+
+// ── 01/12 — FICHA LIVE: mínima por mercado × odd do jogo × valor + "Decisão agora" ──────────
+// Mínimas = régua 📐 (minimasLinhas) no minuto/placar de AGORA. Odd do jogo: Over 1,5 / 2,5 = odd pré-jogo
+// capturada (piso, quando 0x0); Over 0,5 HT = pré + ~1,5 tick por minuto (estimativa do Luis, 30/11).
+// Mercados com gol no jogo mostram a odd pré só como referência (sem veredito).
+function oddMaisTicks(odd, ticks) {
+  let o = Number(odd);
+  if (!isFinite(o)) return null;
+  const passo = (x) => x < 2 ? 0.01 : x < 3 ? 0.02 : x < 4 ? 0.05 : x < 6 ? 0.1 : 0.2;
+  for (let i = 0; i < Math.round(ticks); i++) o += passo(o);
+  return Math.round(o * 100) / 100;
+}
+function fichaLiveLinhas(jogo, estado) {
+  const r = minimasLinhas(estado);
+  if (!r || !r.nums) return null;
+  const { g, L, valores, htMin, minuto } = r.nums;
+  const om = estado.oddsMercado || {};
+  const linhas = [];
+  if (htMin != null) {
+    const pre = om.overHT != null ? Number(om.overHT) : null;
+    const est = pre != null ? oddMaisTicks(pre, 1.5 * minuto) : null;
+    linhas.push({ mercado: 'Over 0,5 HT', min: htMin, odd: est, tipoOdd: pre != null ? `≈${fmtMin(est)} (pré ${fmtMin(pre)} + 1,5 tick/min)` : '—', veredito: est != null ? (est >= htMin ? 'valor' : 'esperar') : null });
+  }
+  const preDe = { '1.5': om.over15, '2.5': om.over25 };
+  [0, 1, 2, 3].forEach(i => {
+    const linha = L[i];
+    const pre = preDe[String(linha)] != null ? Number(preDe[String(linha)]) : null;
+    const rotulo = `Over ${fmtLinha(linha)} (${i < 2 ? '+1' : '+2'} gol${i < 2 ? '' : 's'})`;
+    let veredito = null, txt = '—';
+    if (pre != null) {
+      txt = `${fmtMin(pre)} pré`;
+      if (g === 0) veredito = pre >= valores[i] ? 'valor' : 'esperar';
+    }
+    linhas.push({ mercado: rotulo, min: valores[i], odd: pre, tipoOdd: txt, veredito });
+  });
+  return { r, linhas };
+}
+function fichaLiveHTML(jogo, estado) {
+  try {
+    if (!jogo || jogo.tempo === 'Encerrado' || estado.encerrado) return '';
+    const f = fichaLiveLinhas(jogo, estado);
+    const under = underAvisoHTML(estado);
+    if (!f) return under ? `<div style="margin:8px 0;background:#1b1b1f;border:1px solid #3a3a40;border-radius:8px;padding:8px 12px;font-size:13px;color:#ffd7d4;">🎯 <b>Decisão agora:</b> jogo de Under — gols não valem.</div>` : '';
+    const ok = f.linhas.filter(x => x.veredito === 'valor');
+    let dec;
+    if (under) dec = `<span style="color:#ffd7d4;">🚫 Jogo de Under — gols não valem, mesmo com odd alta.</span>`;
+    else if (ok.length) dec = `<span style="color:#3fb950;">✅ Com valor pela odd pré/estimada: ${ok.map(x => obsEsc(x.mercado)).join(' · ')}</span> <span style="color:#8b949e;font-size:12px;">(confira a odd real na corretora)</span>`;
+    else dec = `<span style="color:#e3b341;">⏳ Sem valor confirmado ainda — entrar só com a odd igual ou maior que a mínima da linha.</span>`;
+    const cel = 'padding:2px 8px;border-top:1px solid #26262b;';
+    const corpo = f.linhas.map(x => {
+      const v = x.veredito === 'valor' ? '<span style="color:#3fb950;">✓ valor</span>' : x.veredito === 'esperar' ? '<span style="color:#e3b341;">esperar</span>' : '<span style="color:#6e7681;">—</span>';
+      return `<tr><td style="${cel}">${obsEsc(x.mercado)}</td><td style="${cel}"><b>${fmtMin(x.min)}</b></td><td style="${cel}color:#9a9a96;">${obsEsc(x.tipoOdd)}</td><td style="${cel}">${v}</td></tr>`;
+    }).join('');
+    return `<div style="margin:8px 0;background:#101519;border:1px solid #2a4a63;border-radius:8px;padding:8px 12px;font-size:13px;line-height:1.6;color:#c9d1d9;">` +
+      `<div>🎯 <b>Decisão agora:</b> ${dec}</div>` +
+      `<div style="font-size:12px;color:#8b949e;margin:4px 0 2px;">📐 Mínimas por mercado — ${obsEsc(f.r.cab)}${f.r.calcTxt ? ' · ' + obsEsc(f.r.calcTxt) : ''}</div>` +
+      `<table style="border-collapse:collapse;font-size:12px;width:100%;"><thead><tr style="color:#8b949e;text-align:left;"><th style="padding:2px 8px;">Mercado</th><th style="padding:2px 8px;">Mínima</th><th style="padding:2px 8px;">Odd do jogo</th><th style="padding:2px 8px;">Valor?</th></tr></thead><tbody>${corpo}</tbody></table>` +
+      `<div style="font-size:11px;color:#6e7681;margin-top:2px;">Odd pré-jogo é piso só com 0x0; com gol no jogo fica só de referência. Over 0,5 HT usa estimativa de ~1,5 tick por minuto.</div></div>`;
+  } catch (e) { return ''; }
+}
+
 function montaCardObs(item, hoje) {
   const { jogoId, jogo, estado } = item;
   const eventosHTML = item.eventosHTML != null ? item.eventosHTML : obsBlocoIndicadores(jogo, estado, hoje);
@@ -4711,7 +4804,7 @@ function montaCardObs(item, hoje) {
       ${alertas.map(a => alertaBlocoHTML(a, curMin)).join('')}
       ${estrategiasChipsHTML(jogo, estado, hoje)}${tagHTML}
       ${eventosHTML}
-      ${calcBloco}${tendenciaCantosHTML(estado)}${padraoMin10HTML(estado)}
+      ${fichaLiveHTML(jogo, estado)}${calcBloco}${tendenciaCantosHTML(estado)}${padraoMin10HTML(estado)}
       <button class="obs-sbtn" data-act="stats">Mostrar estatísticas</button>
       <div class="obs-stats" style="display:none;">${estatsHTML(jogo)}</div>
       ${preJogoRodapeHTML(estado)}
