@@ -1605,15 +1605,39 @@ function resultadoEntrada(g, mercado, odd, ladoSalvo) {
 }
 
 app.get('/ficha-lista', checarSenha, (req, res) => {
-  const hoje = new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10);
-  const dia = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.data || '')) ? String(req.query.data) : hoje;
+  // 01/12 — filtro por período: hoje, ontem, ontem+hoje, 7 dias, este mês, mês passado ou de/até; filtro por mercado;
+  // resumo por dia + total em unidades (1u por entrada com valor; green = odd − 1, red = −1, anulada = 0)
+  const agoraBrt = new Date(Date.now() - 3 * 3600 * 1000);
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const somaDias = (dataIso, n) => { const d = new Date(dataIso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return iso(d); };
+  const hoje = iso(agoraBrt), ontem = somaDias(hoje, -1);
+  const okData = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+  const primeiroMes = hoje.slice(0, 8) + '01';
+  const fimMesPassado = somaDias(primeiroMes, -1);
+  const iniMesPassado = fimMesPassado.slice(0, 8) + '01';
+  const P = {
+    hoje: [hoje, hoje, 'Hoje'], ontem: [ontem, ontem, 'Ontem'], ontemhoje: [ontem, hoje, 'Ontem + hoje'],
+    '7d': [somaDias(hoje, -6), hoje, 'Últimos 7 dias'], mes: [primeiroMes, hoje, 'Este mês'], mespassado: [iniMesPassado, fimMesPassado, 'Mês passado'],
+  };
+  let de, ate, rotuloPer, pAtivo = '';
+  if (P[String(req.query.p || '')]) { pAtivo = String(req.query.p); [de, ate, rotuloPer] = P[pAtivo]; }
+  else if (okData(req.query.de)) { de = String(req.query.de); ate = okData(req.query.ate) ? String(req.query.ate) : hoje; rotuloPer = 'Período'; }
+  else if (okData(req.query.data)) { de = ate = String(req.query.data); rotuloPer = 'Dia'; }
+  else { pAtivo = 'hoje'; [de, ate, rotuloPer] = P.hoje; }
+  if (de > ate) { const t = de; de = ate; ate = t; }
   const todas = req.query.todas === '1';
+  const mercFiltro = NOMES_MERCADO[String(req.query.m || '')] ? String(req.query.m) : '';
   const sen = encodeURIComponent(String(req.query.senha || ''));
+  const base = `/ficha-lista?senha=${sen}`;
+  const brData = (d) => String(d).split('-').reverse().join('/');
+
   const ultimas = new Map();
   for (const r of fichaOdds.ler()) {
     if (!r || r.id == null || !r.mercado) continue;
-    if (String(r.data || '').slice(0, 10) !== dia) continue;
-    ultimas.set(`${r.id}|${r.mercado}`, r);
+    const dj = String(r.data || '').slice(0, 10);
+    if (dj < de || dj > ate) continue;
+    if (mercFiltro && r.mercado !== mercFiltro) continue;
+    ultimas.set(`${dj}|${r.id}|${r.mercado}`, r);
   }
   const linhas = [];
   const mapaOdds = carregarOdds();
@@ -1624,30 +1648,34 @@ app.get('/ficha-lista', checarSenha, (req, res) => {
     const temValor = !bloqUnder && r.minima_perfil > 0 && r.odd >= r.minima_perfil;
     const noLimite = !bloqUnder && !temValor && r.justa_perfil > 0 && r.odd >= r.justa_perfil;
     if (!todas && !temValor) continue;
-    linhas.push({ r, g, temValor, noLimite, bloqUnder, res: resultadoEntrada(g, r.mercado, r.odd, r.lado_fav) });
+    linhas.push({ r, g, dia: String(r.data || '').slice(0, 10), temValor, noLimite, bloqUnder, res: resultadoEntrada(g, r.mercado, r.odd, r.lado_fav) });
   }
-  linhas.sort((a, b) => String(a.r.hora || '').localeCompare(String(b.r.hora || '')) || String(a.r.mandante).localeCompare(String(b.r.mandante)));
+  linhas.sort((a, b) => a.dia.localeCompare(b.dia) || String(a.r.hora || '').localeCompare(String(b.r.hora || '')) || String(a.r.mandante).localeCompare(String(b.r.mandante)));
 
-  const tot = { n: 0, g: 0, r: 0, a: 0, p: 0, un: 0 };
-  const porMerc = {};
+  const novoTot = () => ({ n: 0, g: 0, r: 0, a: 0, p: 0, un: 0 });
+  const acumula = (t, l) => {
+    t.n++;
+    if (l.res.st === 'green') t.g++; else if (l.res.st === 'red') t.r++; else if (l.res.st === 'anulada') t.a++; else t.p++;
+    if (l.res.un != null) t.un += l.res.un;
+  };
+  const tot = novoTot(), porMerc = {}, porDia = {};
   for (const l of linhas) {
     if (!l.temValor) continue;
-    tot.n++;
-    const m = (porMerc[l.r.mercado] = porMerc[l.r.mercado] || { n: 0, g: 0, r: 0, un: 0 });
-    m.n++;
-    if (l.res.st === 'green') { tot.g++; m.g++; } else if (l.res.st === 'red') { tot.r++; m.r++; }
-    else if (l.res.st === 'anulada') tot.a++; else tot.p++;
-    if (l.res.un != null) { tot.un += l.res.un; m.un += l.res.un; }
+    acumula(tot, l);
+    acumula((porMerc[l.r.mercado] = porMerc[l.r.mercado] || novoTot()), l);
+    acumula((porDia[l.dia] = porDia[l.dia] || novoTot()), l);
   }
   const un = (x) => (x > 0 ? '+' : '') + x.toFixed(2).replace('.', ',') + 'u';
   const cor = { green: '#3fb950', red: '#f85149', anulada: '#9a9a96', pendente: '#d29922' };
   const rot = { green: 'GREEN', red: 'RED', anulada: 'ANULADA', pendente: 'em andamento / sem resultado' };
   const fonteTxt = { perfil: 'perfil', semfaixa: 'perfil faixas vizinhas (antes: sem faixa)', base: 'base' };
+  const multiDia = de !== ate;
+  const corUn = (x) => (x > 0 ? '#3fb950' : x < 0 ? '#f85149' : '#9a9a96');
   const trs = linhas.map((l) => {
     const r = l.r;
     const tag = l.bloqUnder ? ' <span style="color:#f85149;font-size:11px;">🚫 jogo de Under — gols não valem</span>' : l.temValor ? '' : (l.noLimite ? ' <span style="color:#d29922;font-size:11px;">(entre justa e mínima)</span>' : ' <span style="color:#f85149;font-size:11px;">(abaixo)</span>');
     return `<tr>
-      <td>${escapeHtml(r.hora ? String(r.hora).slice(0, 5) : '')}</td>
+      ${multiDia ? `<td>${brData(l.dia).slice(0, 5)}</td>` : ''}<td>${escapeHtml(r.hora ? String(r.hora).slice(0, 5) : '')}</td>
       <td>${escapeHtml(r.mandante)} x ${escapeHtml(r.visitante)}<div style="font-size:11px;color:#9a9a96;">${escapeHtml(r.campeonato || '')}</div></td>
       <td>${escapeHtml(NOMES_MERCADO[r.mercado] || r.mercado)}${tag}</td>
       <td>${f2(r.odd)}</td>
@@ -1656,23 +1684,43 @@ app.get('/ficha-lista', checarSenha, (req, res) => {
       <td style="color:${cor[l.res.st]};">${l.res.un == null ? '—' : un(l.res.un)}</td>
     </tr>`;
   }).join('');
+  const taxa = (t) => { const fe = t.g + t.r; return fe ? ` (${Math.round(100 * t.g / fe)}%)` : ''; };
   const resumoMerc = Object.keys(porMerc).map((k) => {
-    const m = porMerc[k]; const fe = m.g + m.r;
-    return `<span style="margin-right:14px;">${escapeHtml(NOMES_MERCADO[k] || k)}: ${m.g}G ${m.r}R ${un(m.un)}${fe ? ' (' + Math.round(100 * m.g / fe) + '%)' : ''}</span>`;
+    const m = porMerc[k];
+    return `<span style="margin-right:14px;">${escapeHtml(NOMES_MERCADO[k] || k)}: ${m.g}G ${m.r}R ${un(m.un)}${taxa(m)}</span>`;
   }).join('');
+  const diasOrd = Object.keys(porDia).sort();
+  const tabDias = multiDia && diasOrd.length ? `<table style="margin-bottom:14px;"><tr><th>Dia</th><th>Com valor</th><th>Green</th><th>Red</th><th>Anul.</th><th>Em aberto</th><th>Unid.</th><th>Acumulado</th></tr>${(() => {
+    let ac = 0;
+    return diasOrd.map((d) => { const t = porDia[d]; ac += t.un; return `<tr><td>${brData(d)}</td><td>${t.n}</td><td style="color:#3fb950;">${t.g}</td><td style="color:#f85149;">${t.r}</td><td>${t.a}</td><td>${t.p}</td><td style="color:${corUn(t.un)};font-weight:700;">${un(t.un)}</td><td style="color:${corUn(ac)};">${un(ac)}</td></tr>`; }).join('');
+  })()}</table>` : '';
+  const qs = (extra) => {
+    const o = { p: pAtivo, de: pAtivo ? '' : de, ate: pAtivo ? '' : ate, todas: todas ? '1' : '', m: mercFiltro, ...extra };
+    return base + Object.keys(o).filter((k) => o[k]).map((k) => `&${k}=${encodeURIComponent(o[k])}`).join('');
+  };
+  const chip = (txt, href, ativo) => `<a href="${href}" style="display:inline-block;margin:2px 4px 2px 0;padding:4px 10px;border-radius:14px;font-size:12px;text-decoration:none;border:1px solid ${ativo ? '#3fb950' : '#333'};background:${ativo ? '#12301b' : '#161616'};color:${ativo ? '#7ee2b8' : '#c9d1d9'};">${txt}</a>`;
+  const chipsPer = Object.keys(P).map((k) => chip(P[k][2], qs({ p: k, de: '', ate: '' }), pAtivo === k)).join('');
+  const chipsMerc = chip('Todos os mercados', qs({ m: '' }), !mercFiltro) + Object.keys(NOMES_MERCADO).map((k) => chip(NOMES_MERCADO[k], qs({ m: k }), mercFiltro === k)).join('');
   const fe = tot.g + tot.r;
   res.send(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="refresh" content="180"><title>Entradas com valor — ${dia}</title>
-  <style>body{background:#0d0d0d;color:#eee;font-family:system-ui,Arial,sans-serif;margin:0;padding:16px;} table{border-collapse:collapse;width:100%;font-size:13px;} th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #2a2a2a;vertical-align:top;} th{color:#9a9a96;font-size:11px;} a{color:#58a6ff;}</style></head><body>
-  <div style="font-size:18px;font-weight:700;">📋 Entradas com valor — ${dia.split('-').reverse().join('/')}</div>
-  <div style="font-size:12px;color:#9a9a96;margin:4px 0 12px;">Odds que você salvou na Ficha e que estavam <b>acima da mínima</b> na hora. A última odd salva por mercado vale. Atualiza sozinha a cada 3 min.
-    · <a href="/?senha=${sen}">voltar</a> · <a href="/ficha-lista?senha=${sen}&data=${dia}${todas ? '' : '&todas=1'}">${todas ? 'só com valor' : 'mostrar todas as salvas'}</a></div>
+  <meta http-equiv="refresh" content="180"><title>Entradas com valor — ${brData(de)}${multiDia ? ' a ' + brData(ate) : ''}</title>
+  <style>body{background:#0d0d0d;color:#eee;font-family:system-ui,Arial,sans-serif;margin:0;padding:16px;} table{border-collapse:collapse;width:100%;font-size:13px;} th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #222;vertical-align:top;} th{color:#9a9a96;font-weight:600;} a{color:#58a6ff;} input{background:#161616;color:#eee;border:1px solid #333;border-radius:6px;padding:4px 6px;}</style></head><body>
+  <div style="font-size:18px;font-weight:700;">📋 Entradas com valor — ${escapeHtml(rotuloPer)}: ${brData(de)}${multiDia ? ' a ' + brData(ate) : ''}</div>
+  <div style="margin:8px 0 2px;">${chipsPer}</div>
+  <form method="get" action="/ficha-lista" style="margin:6px 0;font-size:12px;color:#9a9a96;">
+    <input type="hidden" name="senha" value="${escapeHtml(String(req.query.senha || ''))}">${mercFiltro ? `<input type="hidden" name="m" value="${mercFiltro}">` : ''}${todas ? '<input type="hidden" name="todas" value="1">' : ''}
+    De <input type="date" name="de" value="${de}"> até <input type="date" name="ate" value="${ate}"> <button type="submit" style="background:#238636;color:#fff;border:0;border-radius:6px;padding:5px 12px;cursor:pointer;">Consultar</button>
+  </form>
+  <div style="margin:2px 0 10px;">${chipsMerc}</div>
+  <div style="font-size:12px;color:#9a9a96;margin:4px 0 12px;">Odds que você salvou na Ficha e que estavam <b>acima da mínima</b> na hora. A última odd salva por mercado (em cada jogo) vale. Atualiza sozinha a cada 3 minutos.
+    · <a href="/?senha=${sen}">voltar</a> · <a href="${qs({ todas: todas ? '' : '1' })}">${todas ? 'só com valor' : 'mostrar todas as salvas'}</a></div>
   <div style="background:#161616;border:1px solid #2a2a2a;border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:13px;line-height:1.7;">
-    <b>${tot.n}</b> com valor · <span style="color:#3fb950;">${tot.g} green</span> · <span style="color:#f85149;">${tot.r} red</span> · ${tot.a} anulada · ${tot.p} em aberto · <b>${un(tot.un)}</b>${fe ? ' · acerto ' + Math.round(100 * tot.g / fe) + '%' : ''}
+    <b>${tot.n}</b> com valor · <span style="color:#3fb950;">${tot.g} green</span> · <span style="color:#f85149;">${tot.r} red</span> · ${tot.a} anulada · ${tot.p} em aberto · <b style="color:${corUn(tot.un)};">${un(tot.un)}</b>${fe ? ` · ${Math.round(100 * tot.g / fe)}% de acerto` : ''}
     <div style="font-size:12px;color:#bbb;">${resumoMerc}</div>
   </div>
-  ${linhas.length ? `<table><tr><th>Hora</th><th>Jogo</th><th>Mercado</th><th>Odd</th><th>Justa / mínima</th><th>Resultado</th><th>Unid.</th></tr>${trs}</table>` : '<div style="color:#9a9a96;">Nenhuma ficha com valor salva para este dia ainda.</div>'}
-  <div style="font-size:11px;color:#777;margin-top:12px;">Unidades: green = odd − 1, red = −1, anulada = 0, com 1u por entrada. Outro dia: ?data=AAAA-MM-DD.</div>
+  ${tabDias}
+  ${linhas.length ? `<table><tr>${multiDia ? '<th>Dia</th>' : ''}<th>Hora</th><th>Jogo</th><th>Mercado</th><th>Odd</th><th>Justa / mínima</th><th>Resultado</th><th>Unid.</th></tr>${trs}</table>` : '<div style="color:#9a9a96;">Nenhuma entrada com valor nesse período.</div>'}
+  <div style="font-size:11px;color:#777;margin-top:12px;">Unidades: green = odd − 1, red = −1, anulada = 0, com 1u por entrada. Mês = 1º dia até hoje; "Mês passado" = mês fechado anterior.</div>
   </body></html>`);
 });
 
