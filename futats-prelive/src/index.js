@@ -10,6 +10,7 @@ const futatsClient = require('./futatsClient');
 const oddsStore = require('./oddsStore');
 const oddsVista = require('./oddsVista');
 const fichaOdds = require('./fichaOdds'); // 30/11 — odds digitadas na Ficha do jogo
+const corretorMatch = require('./corretorMatch'); // 01/12 — casa o jogo lido na corretora com o jogo do prelive
 const odds1x2 = require('./odds1x2'); // 30/11 — histórico do 1X2 (abertura → agora)
 const fs = require('fs');
 const path = require('path');
@@ -1428,6 +1429,32 @@ function linhasMercado(m) {
   };
 }
 
+// 01/12 — justa/mínima de cada mercado da Ficha (mesma conta do htmlFicha), pra salvar junto com a odd lida da corretora
+function justasFicha(j) {
+  const lado = ladoFavorito(j);
+  const fo = oddFavorito(j);
+  const banda = fo !== null ? bandaFav(fo) : null;
+  const perfilCheio = lado && banda !== null ? meuPerfil(j) : null;
+  const perfilSF = lado && banda !== null && !(perfilCheio && perfilCheio.n >= AMOSTRA_MIN_FICHA) ? meuPerfil(j, true) : null;
+  const bg = baseGeral();
+  const cel = lado && banda !== null ? bg.celulas[`${lado}|${banda}`] : null;
+  const mBase = cel && cel.n ? cel : null;
+  let fonte = 'nenhuma', perfil = perfilCheio;
+  if (perfilCheio && perfilCheio.n >= AMOSTRA_MIN_FICHA) fonte = 'perfil';
+  else if (perfilSF && perfilSF.n >= AMOSTRA_MIN_FICHA) { fonte = 'semfaixa'; perfil = perfilSF; }
+  else if (mBase) fonte = 'base';
+  const mUsado = fonte === 'perfil' || fonte === 'semfaixa' ? perfil : (fonte === 'base' ? mBase : null);
+  const mJusta = linhasMercado(mUsado && mUsado.n ? mUsado : null);
+  const n = mUsado ? mUsado.n : 0;
+  const out = {};
+  for (const k of ['vence', 'dc', 'dnb', 'o15', 'o25', 'bt']) {
+    const jj = mJusta[k];
+    const justa = jj ? 1 / jj : 0;
+    out[k] = { justa: justa || null, minima: justa ? justa * 1.05 : null, n, fonte };
+  }
+  return out;
+}
+
 function htmlFicha(j) {
   const lado = ladoFavorito(j);
   const fo = oddFavorito(j);
@@ -1584,6 +1611,72 @@ app.post('/ficha-odds/:id', checarSenha, (req, res) => {
   res.json({ ok: true, odd, hora: linha.salvo_hora_brt });
 });
 
+
+// ═══ 01/12 — ODDS DA CORRETORA EM LOTE (script do Chrome lê a Sportmarket e manda pra cá) ═══
+// Recebe os jogos lidos na corretora, casa com os jogos do prelive (data + horário + nome) e salva as odds
+// nas Fichas, como se o Luis tivesse digitado (mesma gravação do /ficha-odds). Só salva se a odd mudou.
+// Mercados: vence/dc/dnb saem do lado do favorito do PRELIVE (ladoFavorito); o15/o25 = linhas 1,5 e 2,5; bt = Ambas marcam Sim.
+let _ultimoLoteCorretor = null;
+app.post('/ficha-odds-lote', checarSenha, (req, res) => {
+  try {
+    const lista = Array.isArray(req.body && req.body.jogos) ? req.body.jogos : [];
+    const todos = store.getAllGames();
+    const ultimas = {};
+    for (const r of fichaOdds.ler()) ultimas[`${r.id}|${r.mercado}`] = r.odd;
+    const usados = new Set();
+    const r = { ok: true, recebidos: lista.length, casados: 0, salvos: 0, iguais: 0, sem_odd: 0, bloq_under: 0, nao_casaram: [] };
+    for (const g of lista) {
+      const data = String(g.data || '').slice(0, 10);
+      const cand = todos.filter((j) => j.data && String(j.data).slice(0, 10) === data);
+      const m = corretorMatch.achar(cand, { data, hora: g.hora, mandante: g.mandante, visitante: g.visitante });
+      if (!m) { r.nao_casaram.push(`${data} ${g.hora || ''} ${g.mandante} x ${g.visitante}`); continue; }
+      const j = m.jogo;
+      if (usados.has(String(j.id))) { r.nao_casaram.push(`${data} ${g.hora || ''} ${g.mandante} x ${g.visitante} (jogo do prelive já usado)`); continue; }
+      usados.add(String(j.id));
+      r.casados++;
+      const lado = ladoFavorito(j);
+      const pick = { o15: g.o15, o25: g.o25, bt: g.btSim };
+      if (lado === 'casa') { pick.vence = g.h; pick.dc = g.dcHX; pick.dnb = g.dnbH; }
+      else if (lado === 'fora') { pick.vence = g.a; pick.dc = g.dcXA; pick.dnb = g.dnbA; }
+      const jus = justasFicha(j);
+      const under = regraUnder(j).ativa;
+      for (const k of MERCADOS_FICHA) {
+        const odd = fichaOdds.parseOdd(pick[k]);
+        if (odd === null) { r.sem_odd++; continue; }
+        if (ultimas[`${j.id}|${k}`] === odd) { r.iguais++; continue; }
+        const jm = jus[k] || {};
+        fichaOdds.salvar({
+          id: j.id,
+          data: j.data ? String(j.data).slice(0, 10) : null,
+          hora: j.hora || null,
+          mandante: j.mandante,
+          visitante: j.visitante,
+          campeonato: j.campeonato,
+          odd_fav: oddFavorito(j),
+          lado_fav: lado,
+          mercado: k,
+          odd,
+          justa_perfil: jm.justa > 0 ? jm.justa : null,
+          minima_perfil: jm.minima > 0 ? jm.minima : null,
+          n_perfil: Number.isFinite(jm.n) ? jm.n : null,
+          fonte: ['perfil', 'semfaixa', 'base'].includes(jm.fonte) ? jm.fonte : null,
+          bloq_under: MERCADOS_GOLS_FICHA.includes(k) && under ? true : undefined,
+          origem: 'corretor-auto',
+          leitura_corretor: g.leitura || null,
+        });
+        ultimas[`${j.id}|${k}`] = odd;
+        r.salvos++;
+        if (MERCADOS_GOLS_FICHA.includes(k) && under) r.bloq_under++;
+      }
+    }
+    _ultimoLoteCorretor = { em: new Date().toISOString(), ...r, nao_casaram: r.nao_casaram.slice(0, 50) };
+    res.json(r);
+  } catch (err) {
+    console.error('[ficha-odds-lote] erro:', err);
+    res.status(500).json({ ok: false, erro: 'Erro ao salvar as odds da corretora.' });
+  }
+});
+app.get('/ficha-odds-lote/status', checarSenha, (req, res) => res.json(_ultimoLoteCorretor || { ok: false, erro: 'Nenhum lote recebido desde que o servidor subiu.' }));
 
 // ═══ 30/11 — LISTA DE ENTRADAS COM VALOR (fichas do dia) ═════════════════
 // Pega a última odd salva por jogo+mercado na Ficha, mantém as que estavam
