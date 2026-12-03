@@ -1703,6 +1703,10 @@ app.get('/debug-tempos-live', checarSenha, async (req, res) => {
   res.json(global._temposLiveEstranhos || { ok: false, erro: 'Ainda sem leitura do api-games-live.' });
 });
 
+app.get('/debug-pendentes-live', checarSenha, async (req, res) => {
+  try { res.json(await futatsClient.diagnosticarPendentes()); } catch (e) { res.status(500).json({ erro: e.message }); }
+});
+
 app.get('/ficha-lista', checarSenha, (req, res) => {
   // 01/12 — filtro por período: hoje, ontem, ontem+hoje, 7 dias, este mês, mês passado ou de/até; filtro por mercado;
   // resumo por dia + total em unidades (1u por entrada com valor; green = odd − 1, red = −1, anulada = 0)
