@@ -1697,6 +1697,12 @@ function resultadoEntrada(g, mercado, odd, ladoSalvo) {
   return ok ? { st: 'green', un: odd - 1, placar } : { st: 'red', un: -1, placar };
 }
 
+// 02/12 — diagnóstico: quais textos de "tempo" o api-games-live manda que NÃO são Encerrado/minuto (prorrogação, pênaltis...)
+app.get('/debug-tempos-live', checarSenha, async (req, res) => {
+  try { await futatsClient.buscarResultadosFinais(); } catch (e) { /* segue */ }
+  res.json(global._temposLiveEstranhos || { ok: false, erro: 'Ainda sem leitura do api-games-live.' });
+});
+
 app.get('/ficha-lista', checarSenha, (req, res) => {
   // 01/12 — filtro por período: hoje, ontem, ontem+hoje, 7 dias, este mês, mês passado ou de/até; filtro por mercado;
   // resumo por dia + total em unidades (1u por entrada com valor; green = odd − 1, red = −1, anulada = 0)
