@@ -196,4 +196,22 @@ async function buscarOdds(janela) {
 }
 
 
-module.exports = { buscarJogosDoDia, buscarResultadosFinais, buscarOdds };
+// 03/12 — diagnóstico: jogos calculados sem resultado_final (hoje e ontem) x o que o api-games-live tem deles
+async function diagnosticarPendentes() {
+  const eventos = await futatsGet('api-games-live');
+  const norm = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+  const corte = new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10);
+  const pend = store.getAllGames().filter((g) => g.calculado && !g.resultado_final && g.data && g.data.slice(0, 10) >= corte);
+  const porExato = new Map(eventos.map((e) => [chaveJogo(e), e]));
+  const out = pend.map((g) => {
+    const ex = porExato.get(chaveJogo(g));
+    let aprox = null;
+    if (!ex) aprox = eventos.find((e) => norm(e.mandante).slice(0, 6) === norm(g.mandante).slice(0, 6) || norm(e.visitante).slice(0, 6) === norm(g.visitante).slice(0, 6)) || null;
+    const ev = ex || aprox;
+    return { jogo: `${g.mandante} x ${g.visitante}`, data: g.data, hora: g.hora, achou: ex ? 'nome exato' : aprox ? 'nome parecido' : 'não está no live',
+      live: ev ? { mandante: ev.mandante, visitante: ev.visitante, tempo: ev.tempo, gols_casa: ev.gols_casa, gols_fora: ev.gols_fora } : null };
+  });
+  return { em: new Date().toISOString(), total_live: eventos.length, pendentes: out.length, itens: out.slice(0, 80) };
+}
+
+module.exports = { buscarJogosDoDia, buscarResultadosFinais, buscarOdds, diagnosticarPendentes };
