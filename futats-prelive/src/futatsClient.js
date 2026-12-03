@@ -116,6 +116,19 @@ async function buscarResultadosFinais() {
     return 0;
   }
 
+  // 02/12 — diagnóstico: jogos que NÃO estão "Encerrado" nem com minuto (número) — ex.: prorrogação/pênaltis.
+  // O texto exato do tempo vem da API; fica no log pra gente ver o valor real.
+  const estranhos = {};
+  for (const j of eventos) {
+    const t = String(j.tempo == null ? '' : j.tempo).trim();
+    if (!t || t === 'Encerrado' || /^\d+(\+\d+)?'?$/.test(t) || /^(Intervalo|Não iniciado|Nao iniciado)$/i.test(t)) continue;
+    estranhos[t] = (estranhos[t] || 0) + 1;
+  }
+  if (Object.keys(estranhos).length) console.log('[futatsClient] tempos não-padrão no api-games-live:', JSON.stringify(estranhos));
+  global._temposLiveEstranhos = { em: new Date().toISOString(), tempos: estranhos,
+    jogos: eventos.filter((j) => { const t = String(j.tempo == null ? '' : j.tempo).trim(); return t && t !== 'Encerrado' && !/^\d+(\+\d+)?'?$/.test(t) && !/^(Intervalo|Não iniciado|Nao iniciado)$/i.test(t); })
+      .slice(0, 60).map((j) => ({ mandante: j.mandante, visitante: j.visitante, tempo: j.tempo, gols_casa: j.gols_casa, gols_fora: j.gols_fora, gols_casa_ht: j.gols_casa_ht, gols_fora_ht: j.gols_fora_ht })) };
+
   const encerrados = eventos.filter((j) => j.tempo === 'Encerrado');
   if (!encerrados.length) return 0;
 
