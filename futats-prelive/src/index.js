@@ -1807,7 +1807,13 @@ app.get('/ficha-lista', checarSenha, (req, res) => {
     return `<tr>
       ${multiDia ? `<td>${brData(l.dia).slice(0, 5)}</td>` : ''}<td>${escapeHtml(r.hora ? String(r.hora).slice(0, 5) : '')}</td>
       <td>${escapeHtml(r.mandante)} x ${escapeHtml(r.visitante)}<div style="font-size:11px;color:#9a9a96;">${escapeHtml(r.campeonato || '')}</div></td>
-      <td>${escapeHtml(NOMES_MERCADO[r.mercado] || r.mercado)}${tag}</td>
+      <td>${escapeHtml(NOMES_MERCADO[r.mercado] || r.mercado)}${tag}${(() => {
+        if (!['vence', 'dc', 'dnb'].includes(r.mercado)) return '';
+        const lado = r.lado_fav === 'casa' || r.lado_fav === 'fora' ? r.lado_fav : (l.g ? ladoFavorito(l.g) : null);
+        if (!lado) return '';
+        const nomeFav = lado === 'casa' ? r.mandante : r.visitante;
+        return `<div style="font-size:11px;color:#f0b429;">⭐ favorito: ${escapeHtml(nomeFav)}${r.odd_fav ? ' (' + f2(r.odd_fav) + ')' : ''}</div>`;
+      })()}</td>
       <td>${f2(r.odd)}</td>
       <td>${r.justa_perfil ? f2(r.justa_perfil) : '—'} / ${r.minima_perfil ? f2(r.minima_perfil) : '—'}<div style="font-size:11px;color:#9a9a96;">${fonteTxt[r.fonte] || ''}${r.n_perfil ? ' · ' + r.n_perfil + ' jogos' : ''}</div></td>
       <td style="color:${cor[l.res.st]};font-weight:700;">${rot[l.res.st]}${l.res.placar ? ` <span style="font-weight:400;color:#ccc;">(${l.res.placar})</span>` : ''}</td>
