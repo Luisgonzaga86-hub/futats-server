@@ -107,6 +107,60 @@ async function buscarJogosDoDia() {
 // calculados localmente e ainda não tem resultado_final salvo. Usado só
 // pro histórico de confiabilidade (comparar previsão vs resultado real) —
 // não mexe em nada do fluxo de análise paga.
+// 03/12 — Jogos que vão pra prorrogação/pênaltis: a API mostra tempo "ET" (prorrogação) e "PEN" (pênaltis) e
+// o jogo nunca chega a "Encerrado" pra gente (sai da lista antes). As apostas valem pelos 90 min, então
+// guardamos o placar do MOMENTO EM QUE O JOGO ENTRA EM "ET" (= placar dos 90 min) num arquivo e usamos ele
+// como resultado final. Se o jogo só aparece em PEN sem termos visto ET, NÃO grava (placar incerto).
+const fs = require('fs');
+const path = require('path');
+const ARQ_P90 = path.join(__dirname, '..', 'data', 'placar90.json');
+const ET_RE = /^(ET|PEN)\b/i;
+function lerP90() { try { return JSON.parse(fs.readFileSync(ARQ_P90, 'utf-8')); } catch (e) { return {}; } }
+function gravarP90(o) {
+  try {
+    fs.mkdirSync(path.dirname(ARQ_P90), { recursive: true });
+    const tmp = `${ARQ_P90}.tmp`; fs.writeFileSync(tmp, JSON.stringify(o)); fs.renameSync(tmp, ARQ_P90);
+  } catch (e) { console.error('[futatsClient] falha ao gravar placar90:', e.message); }
+}
+function intOuNull(v) { const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; }
+
+// Função pura (testável): recebe os eventos do live, os jogos pendentes do store e o mapa de placares dos 90 min.
+function montarLote(eventos, pendentes, p90, agoraMs) {
+  const porChave = new Map(pendentes.map((g) => [chaveJogo(g), g]));
+  const lote = [];
+  let mudouP90 = false;
+  const noLive = new Set();
+  const log = [];
+  for (const e of eventos) {
+    const k = chaveJogo(e);
+    noLive.add(k);
+    const t = String(e.tempo == null ? '' : e.tempo).trim();
+    const jogoStore = porChave.get(k);
+    if (ET_RE.test(t)) {
+      if (!p90[k] && /^ET/i.test(t)) { // 1ª vez vista em prorrogação = placar dos 90 min
+        p90[k] = { golsCasa: parseInt(e.gols_casa, 10) || 0, golsFora: parseInt(e.gols_fora, 10) || 0, htCasa: intOuNull(e.gols_casa_ht), htFora: intOuNull(e.gols_fora_ht), vistoEm: agoraMs };
+        mudouP90 = true; log.push(`90min guardado ${k}: ${p90[k].golsCasa}x${p90[k].golsFora}`);
+      }
+      if (/^PEN/i.test(t) && jogoStore) {
+        if (p90[k]) lote.push({ id: jogoStore.id, ...p90[k], _k: k });
+        else log.push(`PEN sem placar dos 90 min (não gravado): ${k}`);
+      }
+      continue;
+    }
+    if (t === 'Encerrado' && jogoStore) {
+      const base = p90[k] || { golsCasa: parseInt(e.gols_casa, 10) || 0, golsFora: parseInt(e.gols_fora, 10) || 0, htCasa: intOuNull(e.gols_casa_ht), htFora: intOuNull(e.gols_fora_ht) };
+      lote.push({ id: jogoStore.id, golsCasa: base.golsCasa, golsFora: base.golsFora, htCasa: base.htCasa, htFora: base.htFora, _k: k });
+    }
+  }
+  // jogo que entrou em prorrogação e sumiu do live (há mais de 45 min do início da prorrogação)
+  for (const [k, v] of Object.entries(p90)) {
+    if (noLive.has(k) || agoraMs - (v.vistoEm || 0) < 45 * 60000) continue;
+    const jogoStore = porChave.get(k);
+    if (jogoStore && !lote.some((l) => l.id === jogoStore.id)) lote.push({ id: jogoStore.id, golsCasa: v.golsCasa, golsFora: v.golsFora, htCasa: v.htCasa, htFora: v.htFora, _k: k });
+  }
+  return { lote, mudouP90, log };
+}
+
 async function buscarResultadosFinais() {
   let eventos;
   try {
@@ -116,45 +170,25 @@ async function buscarResultadosFinais() {
     return 0;
   }
 
-  // 02/12 — diagnóstico: jogos que NÃO estão "Encerrado" nem com minuto (número) — ex.: prorrogação/pênaltis.
-  // O texto exato do tempo vem da API; fica no log pra gente ver o valor real.
+  // diagnóstico: textos de tempo fora do padrão (Encerrado / minuto / Intervalo / ET / PEN)
   const estranhos = {};
   for (const j of eventos) {
     const t = String(j.tempo == null ? '' : j.tempo).trim();
-    if (!t || t === 'Encerrado' || /^\d+(\+\d+)?'?$/.test(t) || /^(Intervalo|Não iniciado|Nao iniciado)$/i.test(t)) continue;
+    if (!t || t === 'Encerrado' || ET_RE.test(t) || /^\d+(\+\d+)?'?$/.test(t) || /^(Intervalo|Não iniciado|Nao iniciado)$/i.test(t)) continue;
     estranhos[t] = (estranhos[t] || 0) + 1;
   }
   if (Object.keys(estranhos).length) console.log('[futatsClient] tempos não-padrão no api-games-live:', JSON.stringify(estranhos));
-  global._temposLiveEstranhos = { em: new Date().toISOString(), tempos: estranhos,
-    jogos: eventos.filter((j) => { const t = String(j.tempo == null ? '' : j.tempo).trim(); return t && t !== 'Encerrado' && !/^\d+(\+\d+)?'?$/.test(t) && !/^(Intervalo|Não iniciado|Nao iniciado)$/i.test(t); })
-      .slice(0, 60).map((j) => ({ mandante: j.mandante, visitante: j.visitante, tempo: j.tempo, gols_casa: j.gols_casa, gols_fora: j.gols_fora, gols_casa_ht: j.gols_casa_ht, gols_fora_ht: j.gols_fora_ht })) };
-
-  const encerrados = eventos.filter((j) => j.tempo === 'Encerrado');
-  if (!encerrados.length) return 0;
+  global._temposLiveEstranhos = { em: new Date().toISOString(), tempos: estranhos, et_pen_agora: eventos.filter((j) => ET_RE.test(String(j.tempo || '').trim())).map((j) => ({ jogo: `${j.mandante} x ${j.visitante}`, tempo: j.tempo, gols_casa: j.gols_casa, gols_fora: j.gols_fora })) };
 
   const pendentes = store.getPendingResultadoFinal();
-  if (!pendentes.length) return 0;
-
-  const intOuNull = (v) => {
-    const n = parseInt(v, 10);
-    return Number.isFinite(n) ? n : null;
-  };
-  const porChave = new Map(pendentes.map((g) => [chaveJogo(g), g]));
-  const lote = [];
-  for (const jogoLive of encerrados) {
-    const jogoStore = porChave.get(chaveJogo(jogoLive));
-    if (!jogoStore) continue;
-    lote.push({
-      id: jogoStore.id,
-      golsCasa: parseInt(jogoLive.gols_casa, 10) || 0,
-      golsFora: parseInt(jogoLive.gols_fora, 10) || 0,
-      // 31/10 — placar do 1º tempo (null se a API não trouxer)
-      htCasa: intOuNull(jogoLive.gols_casa_ht),
-      htFora: intOuNull(jogoLive.gols_fora_ht),
-    });
-  }
+  const p90 = lerP90();
+  const agoraMs = Date.now();
+  for (const k of Object.keys(p90)) if (agoraMs - (p90[k].vistoEm || 0) > 3 * 86400000) delete p90[k]; // limpa antigos
+  const { lote, mudouP90, log } = montarLote(eventos, pendentes, p90, agoraMs);
+  if (mudouP90 || Object.keys(p90).length) gravarP90(p90);
+  for (const l of log) console.log('[futatsClient]', l);
   if (!lote.length) return 0;
-  store.markResultadoFinalLote(lote);
+  store.markResultadoFinalLote(lote.map(({ _k, ...r }) => r));
   console.log(`[futatsClient] ${lote.length} resultado(s) final(is) salvos (com placar do 1T quando disponível).`);
   return lote.length;
 }
@@ -214,4 +248,4 @@ async function diagnosticarPendentes() {
   return { em: new Date().toISOString(), total_live: eventos.length, pendentes: out.length, itens: out.slice(0, 80) };
 }
 
-module.exports = { buscarJogosDoDia, buscarResultadosFinais, buscarOdds, diagnosticarPendentes };
+module.exports = { buscarJogosDoDia, buscarResultadosFinais, buscarOdds, diagnosticarPendentes, montarLote };
