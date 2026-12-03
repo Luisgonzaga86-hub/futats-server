@@ -1707,6 +1707,29 @@ app.get('/debug-pendentes-live', checarSenha, async (req, res) => {
   try { res.json(await futatsClient.diagnosticarPendentes()); } catch (e) { res.status(500).json({ erro: e.message }); }
 });
 
+// 03/12 — lançamento manual (único) dos placares dos 90 min de jogos que foram pra prorrogação em 02/12.
+// Sem ?aplicar=1 só mostra o que casou (prévia). Com ?aplicar=1 grava resultado_final no store.
+app.get('/backfill-prorrogacao', checarSenha, (req, res) => {
+  const DATA = '2026-12-02';
+  const LISTA = [
+    ['Kahramanmara', 'Erzurumspor', 1, 1], ['Leverkusen', 'Leipzig', 3, 3], ['Ceuta', 'Cádiz', 1, 1],
+    ['Zamora', 'Valladolid', 0, 0], ['Majadahonda', 'Mallorca', 0, 0], ['Batman', 'Yeşilyurt', 1, 1],
+    ['Dynamo Kyiv', 'Livyi', 0, 0],
+  ];
+  const norm = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
+  const todos = store.getAllGames().filter((g) => String(g.data || '').slice(0, 10) === DATA);
+  const out = [], lote = [];
+  for (const [m, v, gc, gf] of LISTA) {
+    const achados = todos.filter((g) => norm(g.mandante).includes(norm(m)) && norm(g.visitante).includes(norm(v)));
+    if (achados.length !== 1) { out.push({ busca: `${m} x ${v}`, resultado: achados.length ? 'AMBÍGUO (' + achados.length + ')' : 'NÃO ACHEI no store' }); continue; }
+    const g = achados[0];
+    out.push({ busca: `${m} x ${v}`, achou: `${g.mandante} x ${g.visitante}`, hora: g.hora, ja_tinha_resultado: g.resultado_final ? `${g.resultado_final.golsCasa}x${g.resultado_final.golsFora}` : null, vai_gravar: `${gc}x${gf}` });
+    lote.push({ id: g.id, golsCasa: gc, golsFora: gf, htCasa: null, htFora: null });
+  }
+  if (req.query.aplicar === '1' && lote.length) { store.markResultadoFinalLote(lote); return res.json({ aplicado: lote.length, itens: out }); }
+  res.json({ previa: true, dica: 'Se estiver certo, abra de novo com &aplicar=1', itens: out });
+});
+
 app.get('/ficha-lista', checarSenha, (req, res) => {
   // 01/12 — filtro por período: hoje, ontem, ontem+hoje, 7 dias, este mês, mês passado ou de/até; filtro por mercado;
   // resumo por dia + total em unidades (1u por entrada com valor; green = odd − 1, red = −1, anulada = 0)
