@@ -455,8 +455,12 @@ app.get('/', checarSenha, (req, res) => {
   const hoje = hojeBrasilia();
   const todosJogos = store.getAllGames();
   try { odds1x2.snapshot(todosJogos.filter((j) => j.data && j.data.slice(0, 10) >= hoje)); } catch (_) {} // 30/11 — grava o 1X2 se mudou
+  // 03/12 — ?dia=amanha (ou ?data=AAAA-MM-DD) mostra os jogos de outro dia, com o botão Ficha de cada um
+  let diaLista = hoje;
+  if (String(req.query.dia || '') === 'amanha') { const d = new Date(hoje + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); diaLista = d.toISOString().slice(0, 10); }
+  else if (/^\d{4}-\d{2}-\d{2}$/.test(String(req.query.data || ''))) diaLista = String(req.query.data);
   const jogos = todosJogos
-    .filter((j) => j.data && j.data.slice(0, 10) === hoje)
+    .filter((j) => j.data && j.data.slice(0, 10) === diaLista)
     .sort((a, b) => a.hora.localeCompare(b.hora));
 
   const mapaOddsPagina = carregarOdds();
@@ -545,7 +549,7 @@ app.get('/', checarSenha, (req, res) => {
       </style>
     </head>
     <body>
-      <h2>⚽ FUTATS — Jogos de hoje</h2>
+      <h2>⚽ FUTATS — Jogos de ${diaLista === hoje ? 'hoje' : diaLista.split('-').reverse().join('/')}</h2>
       <p><a class="atualizar" href="/atualizar?senha=${req.query.senha}">🔄 Puxar jogos novos agora</a></p>
       <p><a class="atualizar" href="/historico?senha=${req.query.senha}">📜 Ver histórico de análises</a></p>
       <p><a class="atualizar" href="/historico-confiabilidade?senha=${req.query.senha}">📊 Ver histórico de confiabilidade (cálculo local)</a></p>
