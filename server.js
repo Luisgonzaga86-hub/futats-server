@@ -1608,8 +1608,26 @@ async function processarTendenciaCantos(jogo, estado) {
     '➜ +3 cantos até o fim do HT — odd justa 1,33 (75%)',
     '➜ 6+ cantos no jogo todo — odd justa 1,02 (98%)',
     '➜ 8+ cantos no jogo todo — odd justa 1,11 (90%)',
-  ].join('\n') + linksExchanges(jogo.urls_exchanges || {});
-  estado.tendenciaCantos.msgIds = await sendTelegramOficial(texto);
+  ].join('\n');
+  const linksTC = linksExchanges(jogo.urls_exchanges || {});
+  estado.tendenciaCantos.textoBase = texto;     // v101 — guardado pra editar no HT e no FT
+  estado.tendenciaCantos.links = linksTC;
+  estado.tendenciaCantos.msgIds = await sendTelegramOficial(texto + linksTC);
+}
+
+// 04/12 (v101) — Tendência de escanteios: no intervalo e no fim do jogo a mensagem é editada com o placar e o total de escanteios (os dois times).
+function contarCantosTotal(jogo) {
+  return (jogo.eventos || []).filter(e => e.tipo_evento === 'escanteio').length;
+}
+async function atualizarTendenciaCantos(jogo, estado, fase, placarTxt) {
+  const tc = estado && estado.tendenciaCantos;
+  if (!tc || !tc.msgIds || !tc.textoBase) return;
+  const n = contarCantosTotal(jogo);
+  if (fase === 'ht') tc.linhaHT = `⏸ HT: 📊 ${placarTxt} · 🚩 ${n} escanteios`;
+  else if (fase === 'ft') tc.linhaFT = `🏁 FT: 📊 ${placarTxt} · 🚩 ${n} escanteios`;
+  const linhas = [tc.linhaHT, tc.linhaFT].filter(Boolean);
+  if (!linhas.length) return;
+  await editTelegram(tc.msgIds, tc.textoBase + '\n─────────────────\n' + linhas.join('\n') + (tc.links || ''));
 }
 
 
@@ -1712,8 +1730,12 @@ const OVER25_FECH_MAX = 1.49;
 const OVER25_FECH_MIN_10 = 1.56;
 const OVER25_FECH_MIN_20 = 1.74;
 const OVER25_FECH_AVISOS_10_20 = true;
+// 04/12 (v101) — alertas do Over 2,5 de fechamento (início, 10' e 20' + fechamento GREEN/RED) DESLIGADOS a pedido do Luis.
+// Ficam só os alertas de estratégia. A lista pré-jogo "Over 2,5 < 1,49" do observador continua.
+const OVER25_FECH_ATIVO = false;
 
 async function processarOver25Fechamento(jogo, estado, jogoId, hoje) {
+  if (!OVER25_FECH_ATIVO) return; // v101 — desligado
   if (estado.over25FechDescartado) return;
   if (estado.passouHT || jogo.tempo === 'Intervalo' || jogo.tempo === 'Encerrado') return;
   const tempoNum = parseInt(jogo.tempo) || 0;
@@ -1774,7 +1796,16 @@ function tendenciaCantosHTML(estado) {
     🚩 <b>Tendência de escanteios</b> (raio + 2 cantos do favorito até o ${tc.minuto}')<br>
     +3 cantos até o fim do HT: <b>1,33</b> (75%)<br>
     6+ cantos no jogo todo: <b>1,02</b> (98%)<br>
-    8+ cantos no jogo todo: <b>1,11</b> (90%)
+    8+ cantos no jogo todo: <b>1,11</b> (90%)${(() => {
+      // v101 — placar e escanteios ao vivo + HT/FT quando já passaram
+      const jg = estado.jogo || {};
+      const gc = parseInt(jg.gols_casa) || 0, gf = parseInt(jg.gols_fora) || 0;
+      const tmp = jg.tempo === 'Intervalo' ? 'Intervalo' : (jg.tempo === 'Encerrado' ? 'Encerrado' : (jg.tempo ? jg.tempo + "'" : ''));
+      let h = `<br>⏱ ${tmp} · 📊 ${gc}x${gf} · 🚩 <b>${contarCantosTotal(jg)}</b> escanteios (ao vivo)`;
+      if (tc.linhaHT) h += `<br>${tc.linhaHT}`;
+      if (tc.linhaFT) h += `<br>${tc.linhaFT}`;
+      return h;
+    })()}
   </div>`;
 }
 
@@ -2429,6 +2460,7 @@ async function monitorarLive() {
           : placarAtual;
         estado.passouHT = true;
         console.log(`[HT] ${jogoId} → HT: ${estado.htPlacar}`);
+        await atualizarTendenciaCantos(jogo, estado, 'ht', estado.htPlacar).catch(() => {}); // v101
         await confirmarValidacaoNoHT(jogo, estado).catch(() => {});
         await processarReforcoChutesCasoB(jogo, estado, jogoId, hoje).catch((e) =>
           console.error(`[reforço chutes] Erro em ${jogoId}:`, e.message)
@@ -3728,6 +3760,12 @@ async function processarFimDeJogo(jogoId, estado, hoje) {
   if (!jogo) return;
 
   registrarResumoAlertas(jogoId, estado, hoje); // 01/12 (v100) — guarda os alertas do jogo pro resumo da meia-noite
+
+  { // v101 — Tendência de escanteios: placar (tempo normal) + escanteios no fim do jogo
+    let gcT = parseInt(jogo.gols_casa) || 0, gfT = parseInt(jogo.gols_fora) || 0;
+    if (estado.placarTempoNormal) { const [pc, pf] = estado.placarTempoNormal.split('x').map(Number); if (!isNaN(pc) && !isNaN(pf)) { gcT = pc; gfT = pf; } }
+    await atualizarTendenciaCantos(jogo, estado, 'ft', `${gcT}x${gfT}`).catch((e) => console.error(`[cantos fim] Erro em ${jogoId}:`, e.message));
+  }
 
   // 29/09 — green/red dos 2 alertas novos (reforço de chutes + 3 indicadores).
   // Roda antes de qualquer early-return pra nunca ficarem pendentes.
@@ -5168,6 +5206,16 @@ function obsTabelaPre(titulo, sub, cab, linhasHTML, resumo) {
     `<div style="overflow-x:auto;"><table class="obs-tbl"><tr>${cab.map(c => `<th>${c}</th>`).join('')}</tr>${linhasHTML}</table></div></div>`;
 }
 
+// 04/12 (v101) — 📋 ao lado do jogo quando passou na ficha do prelive (odd salva >= mínima); tooltip com os mercados
+function obsFichaTag(j) {
+  let fs = [];
+  try { fs = fichaDoJogo(j); } catch (e) { fs = []; }
+  if (!fs.length) return '';
+  const f2 = (v) => (v == null || !isFinite(Number(v)) ? '–' : Number(v).toFixed(2).replace('.', ','));
+  const tip = fs.map(f => `${FICHA_NOMES[f.mercado] || f.mercado}: odd ${f2(f.odd)} (mín ${f2(f.minima)})`).join(' | ');
+  return ` <span class="obs-ficha" title="${obsEsc('Passou na ficha — ' + tip)}" onclick="alert(this.title)" style="cursor:pointer;">\u{1F4CB}</span>`;
+}
+
 function obsMudouTag(r) {
   return r && r.mudou ? ` <span style="color:#f0b429;font-size:11px;" title="1X2 do começo do jogo diferente do prelive">⚠ era ${fmtO(r.mudou.de)}</span>` : '';
 }
@@ -5195,19 +5243,19 @@ function obsMontaPre(pre) {
   const aTag = (r) => (r.o25.j != null && r.o25.j >= 1.49 ? '<b style="color:#7ee2b8;">sim</b>' : 'não');
   if (pre.includes('fav')) {
     const sts = [];
-    const rows = L.fav.map(r => { const res = obsResultadoPre('fav', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.fav)}${obsMudouTag(r)}</td><td>${fmt(r.o25.m)} <span class="ms-muted">(justa ${fmt(r.o25.j)})</span></td><td>${aTag(r)}</td><td>${res.html}</td></tr>`; }).join('');
+    const rows = L.fav.map(r => { const res = obsResultadoPre('fav', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}${obsFichaTag(r.j)}</td><td>${fmt(r.fav)}${obsMudouTag(r)}</td><td>${fmt(r.o25.m)} <span class="ms-muted">(justa ${fmt(r.o25.j)})</span></td><td>${aTag(r)}</td><td>${res.html}</td></tr>`; }).join('');
     out.push(obsTabelaPre('Favorito até 1,50 com Over 2,5 abaixo de 1,49', `${L.fav.length} jogo(s)`, ['Hora', 'Jogo', 'Favorito', 'O2,5 mercado', 'Regra A', 'Resultado'], rows, obsResumoStatus(sts)));
     out.push(obsCardsVivos(L.fav));
   }
   if (pre.includes('o25')) {
     const sts = [];
-    const rows = L.o25.map(r => { const res = obsResultadoPre('over25', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.o25.m)}</td><td>${fmt(r.o25.j)}</td><td>${aTag(r)}</td><td>${fmt(r.fav)}</td><td>${res.html}</td></tr>`; }).join('');
+    const rows = L.o25.map(r => { const res = obsResultadoPre('over25', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}${obsFichaTag(r.j)}</td><td>${fmt(r.o25.m)}</td><td>${fmt(r.o25.j)}</td><td>${aTag(r)}</td><td>${fmt(r.fav)}</td><td>${res.html}</td></tr>`; }).join('');
     out.push(obsTabelaPre('Over 2,5 de mercado abaixo de 1,49', `${L.o25.length} jogo(s) · Regra A = justa ≥ 1,49`, ['Hora', 'Jogo', 'O2,5 mercado', 'Justa', 'Regra A', 'Favorito', 'Resultado'], rows, obsResumoStatus(sts)));
     out.push(obsCardsVivos(L.o25));
   }
   if (pre.includes('btts')) {
     const sts = [];
-    const rows = L.btts.map(r => { const res = obsResultadoPre('btts', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.btts.m)}</td><td>${fmt(r.btts.j)}</td><td>${r.regra === 'C2' ? '<b style="color:#7ee2b8;">C1 e C2</b>' : 'C1'}</td><td>${fmt(r.fav)}</td><td>${res.html}</td></tr>`; }).join('');
+    const rows = L.btts.map(r => { const res = obsResultadoPre('btts', r); sts.push(res.st); return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}${obsFichaTag(r.j)}</td><td>${fmt(r.btts.m)}</td><td>${fmt(r.btts.j)}</td><td>${r.regra === 'C2' ? '<b style="color:#7ee2b8;">C1 e C2</b>' : 'C1'}</td><td>${fmt(r.fav)}</td><td>${res.html}</td></tr>`; }).join('');
     out.push(obsTabelaPre('BTTS pré-jogo', `${L.btts.length} jogo(s) · C1: mercado ≥ 1,90 e justa ≥ 1,90 · C2: mercado ≥ 2,00 e justa ≥ 2,10`, ['Hora', 'Jogo', 'BTTS mercado', 'Justa', 'Regra', 'Favorito', 'Resultado'], rows, obsResumoStatus(sts)));
     out.push(obsCardsVivos(L.btts));
   }
@@ -5223,7 +5271,7 @@ function obsMontaPre(pre) {
     const sts = [];
     const rows = lista.map(r => {
       const res = obsResultadoPre(G.tipo, r); sts.push(res.st);
-      return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}</td><td>${fmt(r.fav)} <span class="ms-muted ms-small">${r.favLado === 'casa' ? '(casa)' : r.favLado === 'fora' ? '(fora)' : ''}</span>${obsMudouTag(r)}</td><td>${dots(r)}</td><td>${fmt(r.o25 ? r.o25.m : null)}</td>${comBtts ? `<td>${fmt(r.btts ? r.btts.m : null)}</td>` : ''}<td><b>${G.min(r)}</b></td><td>${res.html}</td></tr>`;
+      return `<tr><td>${obsEsc(r.j.hora)}</td><td>${obsEsc(r.j.mandante)} x ${obsEsc(r.j.visitante)}${obsFichaTag(r.j)}</td><td>${fmt(r.fav)} <span class="ms-muted ms-small">${r.favLado === 'casa' ? '(casa)' : r.favLado === 'fora' ? '(fora)' : ''}</span>${obsMudouTag(r)}</td><td>${dots(r)}</td><td>${fmt(r.o25 ? r.o25.m : null)}</td>${comBtts ? `<td>${fmt(r.btts ? r.btts.m : null)}</td>` : ''}<td><b>${G.min(r)}</b></td><td>${res.html}</td></tr>`;
     }).join('');
     const cab = ['Hora', 'Jogo', 'Favorito', 'Conf.', 'O2,5 mercado'].concat(comBtts ? ['BTTS mercado'] : []).concat(['Mínima', 'Resultado']);
     out.push(obsTabelaPre(`${G.nome} — ${G.titulo}`, `${lista.length} jogo(s) · ${G.mercado}`, cab, rows, obsResumoStatus(sts)));
@@ -6011,7 +6059,7 @@ app.get('/resumo-alertas-dia', (req, res) => {
 });
 
 app.listen(PORT, async () => {
-  console.log(`FUTATS Server v100 na porta ${PORT}`);
+  console.log(`FUTATS Server v101 na porta ${PORT}`);
 
   await buscarPreJogo();
 
@@ -6026,7 +6074,8 @@ app.listen(PORT, async () => {
   agendarHoraBRT(0,  0, enviarResumoECard);
 
   await sendTelegram(
-    '🚀 <b>FUTATS Server v100 iniciado!</b>\n' +
+    '🚀 <b>FUTATS Server v101 iniciado!</b>\n' +
+    '🔧 v101: 🚩 Tendência de escanteios agora é editada no intervalo e no fim do jogo com placar e total de escanteios (também no observador, ao vivo) · 📋 nas listas pré-jogo do observador quando o jogo passou na ficha.\n' +
     '📊 v100: novo resumo dos alertas ao vivo à meia-noite (depois do resumo do card e do card do dia): Over HT até o min 15 (+ Over limite), +1/+2 gols do min 16 ao 25, 2º tempo · resumo das 18h removido.\n' +
     '🚫 v99: aviso "Jogo de Under" no card (favorito > 2,00 + Over 2,5 > 2,01 + H2H < 2,4).\n' +
     '📋 v99: observador — filtro "Passaram na ficha" + etiqueta no jogo, ⏱ nos botões das listas com os jogos ao vivo embaixo, 1X2 de fechamento (aviso se o favorito mudou mais de 10%). Alertas do Telegram não mudam.\n' +
@@ -6035,7 +6084,7 @@ app.listen(PORT, async () => {
     '🆕 ✂️ Menos alertas: toda estratégia (bot e com nome) só alerta até o min 25 · saem do Telegram: Ambas Marcam, Ambas Marcam xG, Felipe Over 1.5, Lay Goleada Mandante/Visitante, Over 1.5 do bot, Reforço Caso B e 3 Indicadores + estratégia (fav acima de 1,6)\n' +
     '🆕 ⭐ Combo Forte do 41\': só com favorito até 1,60, com a odd mínima na mensagem · Combo HT (até o min 10) igual · 3 Indicadores só se o 3º disparo for até o min 25\n' +
     '🆕 🤖 Gol no Final: alerta só do min 46 ao 60, com a mínima 1,36 na mensagem\n' +
-    '🆕 📈 Novo alerta: jogo que começa com Over 2,5 de fechamento abaixo de 1,49 — acompanha ao vivo e avisa aos 10\' (mín 1,56) e aos 20\' (mín 1,74) se segue 0x0\n' +
+    '🗑 v101: alertas do Over 2,5 de fechamento (início, 10\' e 20\') removidos\n' +
     '🆕 🧩 Card único por jogo: Combo Forte vira a 1ª linha de "Alertas ativos" (editado até o fim, com GREEN/RED) · odd pré-jogo dos times ao lado do nome · placar mudou = card novo · Over 2,5 fecha com GREEN/RED\n' +
     '(observador, Claudinho, Time Forte, Tendência de escanteios e demais regras mantidos do server_95)'
   );
