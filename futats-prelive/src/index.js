@@ -1734,6 +1734,20 @@ app.get('/backfill-prorrogacao', checarSenha, (req, res) => {
   res.json({ previa: true, dica: 'Se estiver certo, abra de novo com &aplicar=1', itens: out });
 });
 
+// 08/12 — H2H e média de gols dos confrontos na página Entradas com valor (V-E-D do mandante; abaixo de 3 jogos não conta; média > 2,6 em verde)
+function h2hListaHTML(j) {
+  const h = j && j.calculo && j.calculo.h2h;
+  if (!h) return '<span style="color:#666;font-size:12px;">sem H2H</span>';
+  const n = Number(h.n) || (Number(h.mandanteV || 0) + Number(h.empates || 0) + Number(h.mandanteD || 0));
+  if (!n) return '<span style="color:#666;font-size:12px;">sem H2H</span>';
+  const media = h.mediaGols != null && isFinite(Number(h.mediaGols)) ? Number(h.mediaGols) : null;
+  const ved = `${h.mandanteV}V-${h.empates}E-${h.mandanteD}D`;
+  if (n < 3) return `<b style="color:#8b949e;">${ved}</b><div style="font-size:11px;color:#8b949e;">${n} jogo${n === 1 ? '' : 's'} · não conta</div>`;
+  const alta = media != null && media > 2.6;
+  const mTxt = media != null ? `média ${media.toFixed(1).replace('.', ',')} gols` : 'sem média';
+  return `<b>${ved}</b><div style="font-size:11px;color:${alta ? '#3fb950' : '#9a9a96'};">${mTxt} · ${n} jogos</div>`;
+}
+
 app.get('/ficha-lista', checarSenha, (req, res) => {
   // 01/12 — filtro por período: hoje, ontem, ontem+hoje, 7 dias, este mês, mês passado ou de/até; filtro por mercado;
   // resumo por dia + total em unidades (1u por entrada com valor; green = odd − 1, red = −1, anulada = 0)
@@ -1816,6 +1830,7 @@ app.get('/ficha-lista', checarSenha, (req, res) => {
       })()}</td>
       <td>${f2(r.odd)}</td>
       <td>${r.justa_perfil ? f2(r.justa_perfil) : '—'} / ${r.minima_perfil ? f2(r.minima_perfil) : '—'}<div style="font-size:11px;color:#9a9a96;">${fonteTxt[r.fonte] || ''}${r.n_perfil ? ' · ' + r.n_perfil + ' jogos' : ''}</div></td>
+      <td>${h2hListaHTML(l.g)}</td>
       <td style="color:${cor[l.res.st]};font-weight:700;">${rot[l.res.st]}${l.res.placar ? ` <span style="font-weight:400;color:#ccc;">(${l.res.placar})</span>` : ''}</td>
       <td style="color:${cor[l.res.st]};">${l.res.un == null ? '—' : un(l.res.un)}</td>
     </tr>`;
@@ -1855,8 +1870,8 @@ app.get('/ficha-lista', checarSenha, (req, res) => {
     <div style="font-size:12px;color:#bbb;">${resumoMerc}</div>
   </div>
   ${tabDias}
-  ${linhas.length ? `<table><tr>${multiDia ? '<th>Dia</th>' : ''}<th>Hora</th><th>Jogo</th><th>Mercado</th><th>Odd</th><th>Justa / mínima</th><th>Resultado</th><th>Unid.</th></tr>${trs}</table>` : '<div style="color:#9a9a96;">Nenhuma entrada com valor nesse período.</div>'}
-  <div style="font-size:11px;color:#777;margin-top:12px;">Unidades: green = odd − 1, red = −1, anulada = 0, com 1u por entrada. Mês = 1º dia até hoje; "Mês passado" = mês fechado anterior.</div>
+  ${linhas.length ? `<table><tr>${multiDia ? '<th>Dia</th>' : ''}<th>Hora</th><th>Jogo</th><th>Mercado</th><th>Odd</th><th>Justa / mínima</th><th>H2H e média de gols</th><th>Resultado</th><th>Unid.</th></tr>${trs}</table>` : '<div style="color:#9a9a96;">Nenhuma entrada com valor nesse período.</div>'}
+  <div style="font-size:11px;color:#777;margin-top:12px;">H2H: V-E-D visto do mandante, só os últimos 5 confrontos; abaixo de 3 jogos não conta; média em verde = acima de 2,6 gols. Unidades: green = odd − 1, red = −1, anulada = 0, com 1u por entrada. Mês = 1º dia até hoje; "Mês passado" = mês fechado anterior.</div>
   </body></html>`);
 });
 
