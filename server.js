@@ -3585,16 +3585,52 @@ function vgNivel(v) {
 }
 function vgNum(v) { return v != null && v !== '' && isFinite(Number(v)) ? Number(v) : null; }
 // alertas que valem: até o min 20 e com 0 ou 1 gol; 'gols' = Tempestade/Trocação isolados; o resto (inclui Combo) = 'fav'
+// 08/12 (v103): além dos alertas oficiais (alertasObs), entram os indicadores de momentum do 1T registrados em estado.vgMom
 function vgAlertas(estado) {
   const out = [];
-  for (const a of (estado.alertasObs || [])) {
+  const lista = (estado.alertasObs || []).map(a => ({ key: a.key, tipo: a.tipo, minuto: a.minuto, placar: a.placar, combo: a.combo, gols: String(a.key || '').startsWith('ni_') && !a.combo }));
+  const temOficialNi = (estado.alertasObs || []).some(a => String(a.key || '').startsWith('ni_'));
+  for (const a of (estado.vgMom || [])) {
+    if (a.gols && temOficialNi) continue;       // Trocação/Tempestade que já foi alerta oficial não repete
+    lista.push({ key: a.key, tipo: a.tipo, minuto: a.minuto, placar: a.placar, combo: false, gols: !!a.gols });
+  }
+  for (const a of lista) {
     if (typeof a.minuto !== 'number' || a.minuto > VG_CORTE_MIN) continue;
     const m = String(a.placar || '').match(/(\d+)\s*x\s*(\d+)/);
     if (!m || (parseInt(m[1]) + parseInt(m[2])) > 1) continue;
-    const gols = String(a.key || '').startsWith('ni_') && !a.combo;
-    out.push({ tipo: gols ? 'gols' : 'fav', nome: String(a.tipo || a.key || ''), minuto: a.minuto, placar: a.placar });
+    out.push({ tipo: a.gols ? 'gols' : 'fav', nome: String(a.tipo || a.key || ''), minuto: a.minuto, placar: a.placar });
   }
-  return out;
+  return out.sort((x, y) => x.minuto - y.minuto);
+}
+// 08/12 (v103): lê os indicadores de momentum do 1T direto dos eventos (o observador só os grava quando a página abre)
+function vgGolsAte(jogo, m) {
+  let c = 0, f = 0;
+  for (const e of (jogo.eventos || [])) if (e.tipo_evento === 'gol' && e.minuto <= m) { if (e.lado === 'casa') c++; else f++; }
+  return [c, f];
+}
+function vgRegistrarMomentum(jogo, estado) {
+  const t = parseInt(jogo.tempo) || 0;
+  if (!t || estado.passouHT || jogo.tempo === 'Intervalo') return;
+  const lim = Math.min(t, VG_CORTE_MIN);
+  estado.vgMom = estado.vgMom || [];
+  const add = (key, tipo, minuto, gols) => {
+    if (minuto == null || minuto > VG_CORTE_MIN || minuto < 0) return;
+    if (estado.vgMom.some(x => x.key === key)) return;
+    const [c, f] = vgGolsAte(jogo, minuto);
+    estado.vgMom.push({ key, tipo, minuto, placar: `${c}x${f}`, gols: !!gols });
+  };
+  const rodar = (fn) => { try { return fn(); } catch (e) { return null; } };
+  const pg = rodar(() => (t >= 5 && t <= VG_CORTE_MIN) ? (checaPressaoGonza(jogo, estado, 'casa', t) || checaPressaoGonza(jogo, estado, 'fora', t)) : null);
+  if (pg) add('mm_pressao_gonza', pg.tipo === 'gonza2' ? '🔵 Gonza 2' : '🟣 Pressão Gonza', pg.minutoChute || t);
+  add('mm_chuva_cantos', '🌧️🚩 Chuva de Cantos', rodar(() => checaChuvaDeCantos(jogo, 1, lim)));
+  add('mm_ta_relampegando', '⚡⚡⚡ Tá Relampegando', rodar(() => checaTaRelampegando(jogo, 1, lim)));
+  add('mm_relampago_triangular', '⚡🔺 Relâmpago Triangular', rodar(() => checaRelampagoTriangular(jogo, 1, lim)));
+  add('mm_trocacao', '🥊 Trocação Gonza', rodar(() => checaTrocacaoGonza(jogo, lim)), true);
+  add('mm_tempestade', '⛈️ Tempestade Cruzada Gonza', rodar(() => checaTempestadeCruzadaGonza(jogo, lim)), true);
+  add('mm_raio_gol', '⚡ Raio+Gol (5min)', rodar(() => checaRaioGol5min(jogo, 0, lim)));
+  add('mm_janela6', '📊 Janela 6min média≥180', rodar(() => checaJanela6min180(jogo, lim)));
+  const pm = estado.padraoMin10;
+  if (pm && (pm.bloco1 || pm.bloco2)) add('mm_padrao_min10', '📐 Padrão Min10', 10);
 }
 function vgContexto(jogo, estado) {
   const oc = parseFloat(jogo.odd_inicial_casa || jogo.odd_casa), of_ = parseFloat(jogo.odd_inicial_fora || jogo.odd_fora);
@@ -3614,13 +3650,14 @@ function vgContexto(jogo, estado) {
 function vgAvaliar(x, alertas) {
   if (!x || !alertas.length) return [];
   const temFav = alertas.some(a => a.tipo === 'fav');
+  const temGols = alertas.some(a => a.tipo === 'gols');
   const res = [];
   for (const [g, G] of Object.entries(VG_GRUPOS)) {
     if (!G.ok(x)) continue;
     const linhas = [];
     if (G.tudo) G.tudo.forEach(l => linhas.push({ ...l, n: G.tudoN }));
     if (G.fav && temFav) G.fav.forEach(l => linhas.push({ ...l, n: G.favN }));
-    if (G.gols && x.h2hOk) G.gols.forEach(l => linhas.push({ ...l, n: G.golsN }));
+    if (G.gols && x.h2hOk && (G.qualquer || temGols)) G.gols.forEach(l => linhas.push({ ...l, n: G.golsN })); // v103: gols só com alerta de gols (Tempestade/Trocação) — alerta de favorito = DC/vence
     if (linhas.length) res.push({ g, rot: G.rot, linhas });
   }
   return res;
@@ -3641,6 +3678,7 @@ async function processarValidacaoGrupos(jogo, estado, jogoId) {
   if (estado.passouHT || jogo.tempo === 'Intervalo' || jogo.tempo === 'Encerrado') return;
   const tempoNum = parseInt(jogo.tempo) || 0;
   if (tempoNum > 25) return;                     // card só sai com o alerta recente (não depois de reinício/atraso)
+  vgRegistrarMomentum(jogo, estado);
   const alertas = vgAlertas(estado);
   if (!alertas.length) return;
   const x = vgContexto(jogo, estado);
@@ -3648,7 +3686,7 @@ async function processarValidacaoGrupos(jogo, estado, jogoId) {
   const aval = vgAvaliar(x, alertas);
   if (!aval.length) return;
   const nomeFav = x.favLado === 'casa' ? jogo.mandante : jogo.visitante;
-  const sig = aval.map(a => a.g + ':' + a.linhas.map(l => l.k).join('')).join('|');
+  const sig = aval.map(a => a.g + ':' + a.linhas.map(l => l.k).join('')).join('|') + '#' + alertas.map(a => a.nome + a.minuto).join(',');
   const v = estado.valGrupos;
   if (v && v.sig === sig) return;
   const cabecalho = v ? v.cabecalho : (() => {
@@ -5133,6 +5171,18 @@ function fichaLiveHTML(jogo, estado) {
   } catch (e) { return ''; }
 }
 
+function validacaoGruposHTML(jogo, estado) {
+  const v = estado && estado.valGrupos;
+  if (!v || !v.aval || !v.aval.length) return '';
+  const nomeFav = v.favLado === 'casa' ? jogo.mandante : jogo.visitante;
+  const f2 = (x) => Number(x).toFixed(2).replace('.', ',');
+  const linhas = v.aval.map(a => `<div style="margin-top:3px;"><b>${obsEsc(a.rot)}</b></div>` + a.linhas.map(l =>
+    `<div style="font-size:12px;">• ${obsEsc(VG_NOME_LINHA(l.k, nomeFav))}: justa <b>${f2(l.j)}</b> · mínima <b>${f2(l.j * 1.05)}</b> <span style="color:#8b949e;">(${l.n} jogos)</span></div>`).join('')).join('');
+  const al = (estado.alertasObs || []).length || (estado.vgMom || []).length
+    ? '<div style="font-size:12px;color:#9a9a96;margin-top:2px;">🔔 ' + vgAlertas(estado).map(a => `${obsEsc(a.nome)} (${a.minuto}')`).join(' · ') + '</div>' : '';
+  return `<div style="margin:8px 0;background:#0f1a1f;border:1px solid #2a5a6a;border-radius:8px;padding:8px 12px;font-size:13px;line-height:1.5;color:#c9d1d9;"><div style="font-size:12px;font-weight:700;color:#7ec8e3;">🧪 Validação — grupos (alerta até o 20')</div>${al}${linhas}<div style="font-size:11px;color:#6e7681;margin-top:3px;">${obsEsc(VG_BASE_LABEL)}</div></div>`;
+}
+
 function montaCardObs(item, hoje) {
   const { jogoId, jogo, estado } = item;
   const eventosHTML = item.eventosHTML != null ? item.eventosHTML : obsBlocoIndicadores(jogo, estado, hoje);
@@ -5185,7 +5235,7 @@ function montaCardObs(item, hoje) {
         <p class="ms-jogo-nome">${nomesComOdd(jogo)}${chipTendenciaHTML(estado)}${chipCalculadoHTML(estado)}</p>
         <p class="ms-muted ms-small">${tempoTxt} &middot; placar ${jogo.gols_casa}x${jogo.gols_fora}</p>
       </div>
-      ${underAvisoHTML(estado)}${fichaBlocoHTML(estado)}
+      ${underAvisoHTML(estado)}${fichaBlocoHTML(estado)}${(() => { try { return validacaoGruposHTML(jogo, estado); } catch (e) { return ''; } })()}
       ${alertas.map(a => alertaBlocoHTML(a, curMin)).join('')}
       ${estrategiasChipsHTML(jogo, estado, hoje)}${tagHTML}
       ${eventosHTML}
@@ -6214,7 +6264,7 @@ app.get('/resumo-alertas-dia', (req, res) => {
 });
 
 app.listen(PORT, async () => {
-  console.log(`FUTATS Server v102 na porta ${PORT}`);
+  console.log(`FUTATS Server v103 na porta ${PORT}`);
 
   await buscarPreJogo();
 
@@ -6229,8 +6279,9 @@ app.listen(PORT, async () => {
   agendarHoraBRT(0,  0, enviarResumoECard);
 
   await sendTelegram(
-    '🚀 <b>FUTATS Server v102 iniciado!</b>\n' +
+    '🚀 <b>FUTATS Server v103 iniciado!</b>\n' +
     '🧪 v102: a validação do azarão saiu; entra a VALIDAÇÃO DOS GRUPOS (Fav 🟡+Gols 🟡, Fav 🟡+Gols 🟢, Fav 🟢+Gols 🟢, Fav < 1,30 + Over 2,5 < 1,49, Over 2,5 < 1,49, Over 2,5 e BTTS < 1,49) — qualquer alerta até o min 20 com 0 ou 1 gol manda UM card no grupo de validação com justa/mínima; Tempestade e Trocação isolados contam como gols, o resto como favorito (DC/vitória); gols só com H2H de média > 2,6 nos grupos Fav/Gols. Alertas oficiais e observador não mudam.\n' +
+    '🧪 v103: a validação dos grupos passa a ler também os indicadores de momentum do 1T (Tá Relampegando, Relâmpago Triangular, Pressão Gonza, Chuva de Cantos, Raio+Gol, Janela 6min, Padrão Min10; Trocação/Tempestade isolados = gols) até o min 20 com 0 ou 1 gol, direto no monitor; o card da validação também aparece no observador.\n' +
     '🔧 v101: 🚩 Tendência de escanteios agora é editada no intervalo e no fim do jogo com placar e total de escanteios (também no observador, ao vivo) · 📋 nas listas pré-jogo do observador quando o jogo passou na ficha.\n' +
     '📊 v100: novo resumo dos alertas ao vivo à meia-noite (depois do resumo do card e do card do dia): Over HT até o min 15 (+ Over limite), +1/+2 gols do min 16 ao 25, 2º tempo · resumo das 18h removido.\n' +
     '🚫 v99: aviso "Jogo de Under" no card (favorito > 2,00 + Over 2,5 > 2,01 + H2H < 2,4).\n' +
