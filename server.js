@@ -3562,6 +3562,7 @@ async function fecharValidacaoAzarao(jogo, estado) {
 // e Over 2,5 + BTTS < 1,49 não precisam de H2H. Base: 01/11–07/12 (alerta até o min 20, 0 ou 1 gol). Mínima = justa × 1,05.
 const VG_CORTE_MIN = 20;
 const VG_H2H_MEDIA = 2.6;
+const VG_FAV_V_MIN = 3;   // 09/12 (v104): vitórias do favorito no H2H para liberar DC / Favorito vence
 const VG_BASE_LABEL = 'Base 01/11–07/12 · alerta até o min 20 · 0 ou 1 gol';
 const VG_GRUPOS = {
   s3:  { rot: 'Fav 🟡 + Gols 🟡', ok: (x) => x.cf === 'media' && x.cg === 'media',
@@ -3644,6 +3645,9 @@ function vgContexto(jogo, estado) {
     cf: vgNivel(cn.favorito), cg: vgNivel(cn.gols),
     o25: vgNum(om.over25), btts: vgNum([om.btts, om.ambas, om.bttsSim].find(v => vgNum(v) != null)),
     h2hOk, h,
+    // 09/12 (v104): DC/vitória só com o favorito com 3+ vitórias no H2H (H2H vem do ponto de vista do mandante: fav visitante = coluna D)
+    favV: (h && h.disponivel) ? (favLado === 'casa' ? h.mandanteV : h.mandanteD) : null,
+    favOk: !!(h && h.disponivel && Number(favLado === 'casa' ? h.mandanteV : h.mandanteD) >= VG_FAV_V_MIN),
   };
 }
 // devolve [{ g, rot, linhas:[{k,j,n}] }] com o que vale entrar, dado o contexto e os alertas
@@ -3656,8 +3660,9 @@ function vgAvaliar(x, alertas) {
     if (!G.ok(x)) continue;
     const linhas = [];
     if (G.tudo) G.tudo.forEach(l => linhas.push({ ...l, n: G.tudoN }));
-    if (G.fav && temFav) G.fav.forEach(l => linhas.push({ ...l, n: G.favN }));
-    if (G.gols && x.h2hOk && (G.qualquer || temGols)) G.gols.forEach(l => linhas.push({ ...l, n: G.golsN })); // v103: gols só com alerta de gols (Tempestade/Trocação) — alerta de favorito = DC/vence
+    // v104: DC/vence só com favorito 3+V no H2H; com menos de 3V o jogo vai para GOLS (qualquer alerta, H2H 3+ jogos e média > 2,6)
+    if (G.fav && temFav && x.favOk) G.fav.forEach(l => linhas.push({ ...l, n: G.favN }));
+    if (G.gols && x.h2hOk && (G.qualquer || !G.fav || !x.favOk || temGols)) G.gols.forEach(l => linhas.push({ ...l, n: G.golsN })); // favorito 3+V: gols só com alerta de gols (Tempestade/Trocação)
     if (linhas.length) res.push({ g, rot: G.rot, linhas });
   }
   return res;
@@ -3703,7 +3708,7 @@ async function processarValidacaoGrupos(jogo, estado, jogoId) {
   if (x.h && x.h.disponivel && x.h.n) {
     const favV = x.favLado === 'casa' ? x.h.mandanteV : x.h.mandanteD;
     const calc = estado.tendenciaGols && estado.tendenciaGols.mediaCalc != null ? ` · calc ${f1(estado.tendenciaGols.mediaCalc)}` : '';
-    linhaH2H = `📚 H2H: ${nomeFav} ${favV}V em ${x.h.n} jogos · média ${f1(x.h.mediaGols)} gols${calc}${x.h2hOk ? ' ✅ média > 2,6' : ' (média ≤ 2,6: gols só nos grupos de Over 2,5 < 1,49)'}`;
+    linhaH2H = `📚 H2H: ${nomeFav} ${favV}V em ${x.h.n} jogos · média ${f1(x.h.mediaGols)} gols${calc}${x.h2hOk ? ' ✅ média > 2,6' : ' (média ≤ 2,6: gols só nos grupos de Over 2,5 < 1,49)'}${!Object.values(VG_GRUPOS).some(G => G.fav && G.ok(x)) ? '' : x.favOk ? ` · ✅ fav ${VG_FAV_V_MIN}+V: DC/vence liberados` : ` · ⚠️ fav só ${favV}V (< ${VG_FAV_V_MIN}): sem DC/vence, vai para gols`}`;
   } else linhaH2H = '📚 H2H: sem dados';
   const texto = [
     cabecalho, linhaAlertas, linhaH2H,
@@ -6264,7 +6269,7 @@ app.get('/resumo-alertas-dia', (req, res) => {
 });
 
 app.listen(PORT, async () => {
-  console.log(`FUTATS Server v103 na porta ${PORT}`);
+  console.log(`FUTATS Server v104 na porta ${PORT}`);
 
   await buscarPreJogo();
 
@@ -6279,7 +6284,8 @@ app.listen(PORT, async () => {
   agendarHoraBRT(0,  0, enviarResumoECard);
 
   await sendTelegram(
-    '🚀 <b>FUTATS Server v103 iniciado!</b>\n' +
+    '🚀 <b>FUTATS Server v104 iniciado!</b>\n' +
+    '🧪 v104: validação dos grupos — DC e Favorito vence só se o favorito tem 3+ vitórias no H2H (fav visitante = coluna D); com menos de 3V o jogo vai para os gols (qualquer alerta, H2H de 3+ jogos e média > 2,6); sem H2H = sem card nos grupos Fav/Gols. Alertas oficiais e observador não mudam.\n' +
     '🧪 v102: a validação do azarão saiu; entra a VALIDAÇÃO DOS GRUPOS (Fav 🟡+Gols 🟡, Fav 🟡+Gols 🟢, Fav 🟢+Gols 🟢, Fav < 1,30 + Over 2,5 < 1,49, Over 2,5 < 1,49, Over 2,5 e BTTS < 1,49) — qualquer alerta até o min 20 com 0 ou 1 gol manda UM card no grupo de validação com justa/mínima; Tempestade e Trocação isolados contam como gols, o resto como favorito (DC/vitória); gols só com H2H de média > 2,6 nos grupos Fav/Gols. Alertas oficiais e observador não mudam.\n' +
     '🧪 v103: a validação dos grupos passa a ler também os indicadores de momentum do 1T (Tá Relampegando, Relâmpago Triangular, Pressão Gonza, Chuva de Cantos, Raio+Gol, Janela 6min, Padrão Min10; Trocação/Tempestade isolados = gols) até o min 20 com 0 ou 1 gol, direto no monitor; o card da validação também aparece no observador.\n' +
     '🔧 v101: 🚩 Tendência de escanteios agora é editada no intervalo e no fim do jogo com placar e total de escanteios (também no observador, ao vivo) · 📋 nas listas pré-jogo do observador quando o jogo passou na ficha.\n' +
